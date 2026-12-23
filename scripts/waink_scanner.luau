@@ -1,4 +1,4 @@
--- WAiNK Scanner — main Luau entry point for GTA VI (Scarlett 1.0.2.1, VISE 0.9.7+).
+-- WAiNK Scanner - main Luau entry point for GTA VI (1.0.2.1, VISE 0.9.7+).
 -- Features:
 --   1. Native 3-page WAiNK stats unlocked immediately without sitting in the vehicle.
 --   2. WAiNK usable inside vehicles (Up + RB or phone icon) with automatic handbrake suppression.

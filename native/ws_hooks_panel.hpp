@@ -1064,7 +1064,7 @@ inline DetailRowAudit updateDetailPageRows(const vise_host_api_v1* api, const Sh
             writeRowLoc(rowPtr, loc);
             return true;
         }
-        case 0xD514BF5Eu: { // Storage / Trunk Capacity (cached or bay car; "—" if uncached stored car)
+        case 0xD514BF5Eu: { // Storage / Trunk Capacity (cached or bay car; "-" if uncached stored car)
             std::uint64_t loc = 0;
             if (out.storageCap > 0 && out.storageCap <= 99) {
                 loc = createNativeIntLocTextWithLabel(0xC777F9C9u, out.storageCap);
@@ -1073,7 +1073,7 @@ inline DetailRowAudit updateDetailPageRows(const vise_host_api_v1* api, const Sh
             writeRowLoc(rowPtr, loc);
             return true;
         }
-        case 0x74B4D565u: { // Body Condition (live entity damage: restore bay car hash; "—" for unspawned stored car)
+        case 0x74B4D565u: { // Body Condition (live entity damage: restore bay car hash; "-" for unspawned stored car)
             const std::uint32_t condHash = (restoring && snap.origCondHash != 0) ? snap.origCondHash : kFallbackNone;
             writeRowLoc(rowPtr, createNativeLabelLocText(condHash));
             return true;

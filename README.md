@@ -4,14 +4,14 @@
 
 [Русская версия](README.ru.md)
 
-Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel in Grand Theft Auto VI (Offline Story Mode) for **VISE**. All features work directly through the game's built-in UI without replacing it with custom overlays.
+Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel for **VISE**. All features work through the game's built-in UI without custom overlays.
 
 ## Features
 
-- **Instant WAiNK vehicle stats:** Unlocks all 3 native stat pages (`R3`) and the nitrous/boost indicator immediately on scan without having to sit in the vehicle first. *Whip It Good* discovery progression remains intact.
-- **Comparison against your last active vehicle:** Displays native green/red deltas on both the 5 upper stat bars and the bottom Road / Off-Road rating (arrows + numeric difference).
-- **Use WAiNK inside vehicles:** Unlocks the WAiNK app icon in the phone while seated and adds a quick `D-Pad Up + RB` trigger (configurable to `Up + RB`, `Hold Up`, or `Phone icon only`). Handbrake and drive-by aim are suppressed only while the scanner is active, and targeting locks onto external vehicles instead of your own car.
-- **Pay 'n' Spray "Stored Vehicles" panel:** Scrolling through stored vehicles updates the native bottom-right `stat_info_panel` to show the selected vehicle's stats, comparison vs. your current car, and page 2 details (`R3`: vehicle class, era/segment, seats, specialty shop with icon, and trunk capacity). Moving onto an empty slot or switching back to Services restores your current vehicle cleanly.
+- **Instant WAiNK vehicle stats:** Unlocks all 3 native stat pages (`R3`) and the nitrous/boost indicator immediately on scan - no need to sit in the vehicle first. *Whip It Good* discovery progression stays intact.
+- **Comparison against your last active vehicle** (both stat bars and bottom ratings).
+- **Use WAiNK inside vehicles:** Unlocks the WAiNK app icon in the phone while seated and adds a quick `D-Pad Up + RB` trigger.
+- **Pay 'n' Spray "Stored Vehicles" tab:** Shows stats for the highlighted stored vehicle instead of only the car you drove in.
 
 ## Screenshots
 
@@ -19,14 +19,14 @@ Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel i
 |---|---|
 | ![In-vehicle WAiNK scan](docs/images/scan-in-vehicle.jpg) | ![First-person WAiNK scan](docs/images/scan-first-person.jpg) |
 
-| External vehicle targeting from inside a car | Pay 'n' Spray — Stored Vehicles stats panel |
+| External vehicle targeting from inside a car | Pay 'n' Spray - Stored Vehicles stats panel |
 |---|---|
 | ![In-vehicle targeting prompt](docs/images/scan-targeting.jpg) | ![Pay 'n' Spray stored vehicles comparison](docs/images/pay-n-spray-stored.jpg) |
 
 ## Requirements
 
-- **Grand Theft Auto VI** —  build `1.0.2.1`
-- **VISE (VI Script Extender)** — `v0.9.7` or newer ([letilav0/VISE](https://github.com/letilav0/VISE))
+- **Grand Theft Auto VI** - build `1.0.2.1`
+- **VISE (VI Script Extender)** - `v0.9.7` or newer ([letilav0/VISE](https://github.com/letilav0/VISE))
 - Any Windows PC runner with VISE installed
 - **Microsoft Visual C++ Redistributable 2022 (x64)**
 
@@ -67,8 +67,8 @@ Delete the following files from your runner's VISE folder (e.g. `VODKA/`):
 
 ## Notes & Known Limitations
 
-- **Body Condition in "Stored Vehicles":** Stored vehicles are not spawned in the world, so live body wear is shown as `—` instead of leaking your current vehicle's condition.
-- **Storage Capacity (Trunk) in "Stored Vehicles":** Cached per vehicle model the first time you open page 2 (`R3`) on that model in WAiNK or Pay 'n' Spray, then displayed automatically on future sessions. Before first inspection, it displays `—`.
+- **Body Condition in "Stored Vehicles":** Stored vehicles are not spawned in the world, so live body wear is shown as `-` instead of leaking your current vehicle's condition.
+- **Storage Capacity (Trunk) in "Stored Vehicles":** Cached per vehicle model the first time you open page 2 (`R3`) on that model in WAiNK or Pay 'n' Spray, then displayed automatically on future sessions. Before first inspection, it displays `-`.
 
 ## Building from Source
 
