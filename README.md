@@ -11,6 +11,16 @@ Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel i
 - **Use WAiNK inside vehicles:** Unlocks the WAiNK app icon in the phone while seated and adds a quick `D-Pad Up + RB` trigger (configurable to `Up + RB`, `Hold Up`, or `Phone icon only`). Handbrake and drive-by aim are suppressed only while the scanner is active, and targeting locks onto external vehicles instead of your own car.
 - **Pay 'n' Spray "Stored Vehicles" panel:** Scrolling through stored vehicles updates the native bottom-right `stat_info_panel` to show the selected vehicle's stats, comparison vs. your current car, and page 2 details (`R3`: vehicle class, era/segment, seats, specialty shop with icon, and trunk capacity). Moving onto an empty slot or switching back to Services restores your current vehicle cleanly.
 
+## Screenshots
+
+| In-vehicle WAiNK scan & rating comparison | First-person scan from the driver's seat |
+|---|---|
+| ![In-vehicle WAiNK scan](docs/images/scan-in-vehicle.jpg) | ![First-person WAiNK scan](docs/images/scan-first-person.jpg) |
+
+| External vehicle targeting from inside a car | Pay 'n' Spray — Stored Vehicles stats panel |
+|---|---|
+| ![In-vehicle targeting prompt](docs/images/scan-targeting.jpg) | ![Pay 'n' Spray stored vehicles comparison](docs/images/pay-n-spray-stored.jpg) |
+
 ## Requirements
 
 - **Grand Theft Auto VI** —  build `1.0.2.1`
