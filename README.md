@@ -13,9 +13,9 @@ Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel i
 
 ## Requirements
 
-- **Grand Theft Auto VI** — Scarlett build `1.0.2.1` (Offline Story Mode)
+- **Grand Theft Auto VI** —  build `1.0.2.1`
 - **VISE (VI Script Extender)** — `v0.9.7` or newer ([letilav0/VISE](https://github.com/letilav0/VISE))
-- Any Windows PC runner with VISE installed (`VODKA`, `LarpCity`, `AmericasLauncher`, `larp-more-better`, etc.)
+- Any Windows PC runner with VISE installed
 - **Microsoft Visual C++ Redistributable 2022 (x64)**
 
 ## Installation
