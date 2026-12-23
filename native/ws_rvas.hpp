@@ -19,7 +19,7 @@ constexpr std::uint32_t joaat32_ci(const char* s) {
     return h;
 }
 
-// Binary-verified GTA VI Scarlett 1.0.2.1 RVAs and 8-byte prologues.
+// Binary-verified build 1.0.2.1 RVAs and 8-byte prologues.
 struct Rvas1021 {
     // WAiNK stat unlock & in-vehicle camera/scanner
     static constexpr std::uint64_t kGetHasPlayerTaggedVehicle       = 0x044FF800ULL;
@@ -41,7 +41,7 @@ struct Rvas1021 {
     static constexpr std::uint64_t kVehGetModelFromItem             = 0x04A86CA0ULL;
     static constexpr std::uint64_t kVehGetItemVariant               = 0x04A83D10ULL;
 
-    // Exact 8-byte prologues verified against Game\game_scarlett_master.exe 1.0.2.1
+    // Verified 8-byte prologues (build 1.0.2.1)
     static constexpr std::array<std::uint8_t, 8> kPrologueGetHasPlayerTaggedVehicle{
         0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10};
     static constexpr std::array<std::uint8_t, 8> kProloguePedIsInAnyVehicle{
