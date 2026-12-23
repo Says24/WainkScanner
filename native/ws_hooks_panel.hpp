@@ -1,0 +1,1400 @@
+#pragma once
+#include "ws_state.hpp"
+#include <cmath>
+#include <cstdlib>
+
+namespace ws::hooks_panel {
+
+struct HookSlot {
+    const char* name;
+    std::uint64_t rva;
+    std::array<std::uint8_t, 8> prologue;
+    void* detour;
+    void* original{};
+    vise_handle_t handle{};
+};
+
+// Inner C++ engine function signatures (bypassing VISE-detoured script wrappers):
+//   0x03758AE0: uint64_t(uint64_t* outLoc, int32_t context, uint32_t labelHash, uint64_t argsArr)
+//   0x01517F10: void(uint64_t fieldAddr)
+using FnHudCreateLocText   = std::uint64_t (*)(std::uint64_t*, std::int32_t, std::uint32_t, std::uint64_t);
+using FnNotifyFieldChanged = void (*)(std::uint64_t);
+
+inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t context,
+                                        std::uint32_t labelHash, std::uint64_t argsArr);
+inline void onNotifyFieldChanged(std::uint64_t fieldAddr);
+
+inline HookSlot slots[] = {
+    {"HUD::_CREATE_LOCALIZED_TEXT (inner)", Rvas1021::kHudCreateLocalizedText, Rvas1021::kPrologueHudCreateLocalizedText, reinterpret_cast<void*>(onHudCreateLocText)},
+    {"UIEVENTS::_EVENTS_UI_NOTIFY_FIELD_CHANGED (inner)", Rvas1021::kUiEventsNotifyFieldChanged, Rvas1021::kPrologueUiEventsNotifyFieldChanged, reinterpret_cast<void*>(onNotifyFieldChanged)},
+};
+
+inline thread_local ULONGLONG t_lastCmpLog = 0;
+inline thread_local ULONGLONG t_lastEeLog = 0;
+inline thread_local std::uint64_t t_lastNotifyAddr = 0;
+inline thread_local ULONGLONG t_lastNotifyTick = 0;
+
+// Re-entrancy guard when our hook emits native field notifications or delta LocalizedText.
+inline thread_local bool t_inPanelHook = false;
+
+// Captured boxed int32 typeInfo pointer from real engine HUD::_CREATE_LOCALIZED_TEXT(0xD22A124D) calls.
+// Verified against 0x03758BB0 disassembly: allows creating 100% genuine native integer LocalizedText!
+inline std::atomic<std::uint64_t> g_boxedIntTypeInfo{0};
+
+inline std::uint64_t createNativeIntLocTextWithLabel(std::uint32_t labelHash, std::int32_t value) {
+    const std::uint64_t typeInfo = g_boxedIntTypeInfo.load(std::memory_order_acquire);
+    if (!slots[0].original || typeInfo == 0) return 0;
+
+    // Exact binary-verified layout read by 0x03758BB0 + 0x014BFEE0:
+    //   arr + 0x08 = len (1), arr + 0x10 = stride (8), arr + 0x28 = &boxedInt
+    //   boxedInt + 0x00 = typeInfo (type_8000000B), boxedInt + 0x08 = int32 value
+    struct alignas(16) FakeBoxedInt {
+        std::uint64_t typeInfoPtr;
+        std::int32_t  val;
+        std::uint32_t pad;
+    };
+    struct alignas(16) FakeArgsArr {
+        std::uint64_t header;
+        std::uint32_t len;
+        std::uint32_t pad0C;
+        std::uint32_t stride;
+        std::uint32_t pad14[5];
+        std::uint64_t elem0;
+    };
+    static_assert(offsetof(FakeArgsArr, len)    == 0x08);
+    static_assert(offsetof(FakeArgsArr, stride) == 0x10);
+    static_assert(offsetof(FakeArgsArr, elem0)  == 0x28);
+    static_assert(offsetof(FakeBoxedInt, val)   == 0x08);
+
+    FakeBoxedInt boxed{typeInfo, value, 0};
+    FakeArgsArr arr{};
+    arr.len = 1;
+    arr.stride = 8;
+    arr.elem0 = reinterpret_cast<std::uint64_t>(&boxed);
+
+    std::uint64_t outLoc = 0;
+    const bool prev = t_inPanelHook;
+    t_inPanelHook = true;
+    reinterpret_cast<FnHudCreateLocText>(slots[0].original)(
+        &outLoc, 0, labelHash, reinterpret_cast<std::uint64_t>(&arr));
+    t_inPanelHook = prev;
+    return outLoc;
+}
+
+inline std::uint64_t createNativeLabelLocText(std::uint32_t labelHash) {
+    if (!slots[0].original || labelHash == 0) return 0;
+    std::uint64_t outLoc = 0;
+    const bool prev = t_inPanelHook;
+    t_inPanelHook = true;
+    reinterpret_cast<FnHudCreateLocText>(slots[0].original)(&outLoc, 0, labelHash, 0ULL);
+    t_inPanelHook = prev;
+    return outLoc;
+}
+
+inline std::uint64_t createNativeLoc2Args(std::uint32_t labelHash, std::uint64_t arg0, std::uint64_t arg1) {
+    if (!slots[0].original || labelHash == 0 || arg0 == 0 || arg1 == 0) return 0;
+    struct alignas(16) FakeArgsArr2 {
+        std::uint64_t header;
+        std::uint32_t len;
+        std::uint32_t pad0C;
+        std::uint32_t stride;
+        std::uint32_t pad14[5];
+        std::uint64_t elem0;
+        std::uint64_t elem1;
+        std::uint64_t pad38;
+    };
+    static_assert(offsetof(FakeArgsArr2, len)    == 0x08);
+    static_assert(offsetof(FakeArgsArr2, stride) == 0x10);
+    static_assert(offsetof(FakeArgsArr2, elem0)  == 0x28);
+    static_assert(offsetof(FakeArgsArr2, elem1)  == 0x30);
+
+    FakeArgsArr2 arr{};
+    arr.len = 2;
+    arr.stride = 8;
+    arr.elem0 = arg0;
+    arr.elem1 = arg1;
+
+    std::uint64_t outLoc = 0;
+    const bool prev = t_inPanelHook;
+    t_inPanelHook = true;
+    reinterpret_cast<FnHudCreateLocText>(slots[0].original)(
+        &outLoc, 0, labelHash, reinterpret_cast<std::uint64_t>(&arr));
+    t_inPanelHook = prev;
+    return outLoc;
+}
+
+inline std::uint64_t createNativeIntLocText(std::int32_t value) {
+    return createNativeIntLocTextWithLabel(GameHash::kLabelNumFormat, value);
+}
+
+inline bool isBodyConditionLabel(std::uint32_t h) {
+    return h == 0xF9A660CFu || h == 0xEE73016Cu || h == 0x8EF73051u ||
+           h == 0x0A17D8C5u || h == 0x3E6674FEu;
+}
+
+inline thread_local std::uint64_t t_lastC7Loc = 0;
+inline thread_local std::int32_t  t_lastC7Val = 0;
+inline thread_local std::uint64_t t_lastCondLoc = 0;
+inline thread_local std::uint32_t t_lastCondHash = 0;
+
+// Live state captured during shared::func_044960 (same thread, sequential calls).
+struct RacingCapture {
+    int phase = 0;               // 0=idle, 1=expecting Road, 2=expecting Off-Road
+    int callsInPhase = 0;
+    ULONGLONG startTick = 0;
+    std::uint64_t candPanelAddr = 0; // p0 captured from &p0.f_E8 immediately before 0x00E253A3
+    std::uint64_t rcAddr = 0;        // p0.f_F0 live address
+    bool hasNativeDelta[2]{};
+    std::int32_t score[2]{};     // [0]=Road, [1]=Off-Road
+    std::uint32_t pendingComp[2]{};
+    std::uint64_t pendingDeltaLoc[2]{};
+};
+inline thread_local RacingCapture t_rc{};
+
+// Saved live pointers & restore snapshot for the bottom-right Service/ModShop stat_info_panel.
+struct ShopPanelSnapshot {
+    bool hasSnapshot = false;
+    bool overwritten = false;
+    std::uint64_t panelAddr = 0;
+    std::uint64_t rcAddr = 0;
+    std::array<std::uint64_t, 5> barAddrs{};
+    std::array<StatBarData, 5> origBars{};
+    RacingClassData origRc{};
+    std::int32_t origRoad = 0;
+    std::int32_t origOffroad = 0;
+    std::int32_t origStorageCap = 0;
+    std::uint32_t origCondHash = 0;
+    std::uint8_t origBoostVis = 0;
+    std::uint8_t origHasMake = 0;
+    std::uint64_t origMakeLoc = 0;
+    std::uint64_t origModelLoc = 0;
+    std::uint64_t origBrandTex = 0;
+};
+
+struct StorageCapEntry {
+    std::uint64_t modelHash64 = 0;
+    std::int32_t  capacity = 0;
+};
+
+struct PendingOffroadInject {
+    bool pending = false;
+    std::uint64_t rcAddr = 0;
+    std::uint32_t compType = 0;
+    std::uint64_t deltaLoc = 0;
+};
+
+struct LiveBarTracker {
+    SRWLOCK lock = SRWLOCK_INIT;
+    std::array<std::uint64_t, 5> barAddrs{};
+    std::array<float, 5> barVals{};
+    std::uint64_t lastRcAddr = 0;
+    ShopPanelSnapshot shop{};
+    PendingOffroadInject offroadInject{};
+    std::array<StorageCapEntry, 64> storageCaps{};
+    std::size_t storageCapNext = 0;
+};
+inline LiveBarTracker g_tracker{};
+
+inline void cacheStorageCap(std::uint64_t modelHash64, std::int32_t cap) {
+    if (modelHash64 == 0 || cap <= 0 || cap > 99) return;
+    AcquireSRWLockExclusive(&g_tracker.lock);
+    for (auto& e : g_tracker.storageCaps) {
+        if (e.modelHash64 == modelHash64) {
+            e.capacity = cap;
+            ReleaseSRWLockExclusive(&g_tracker.lock);
+            return;
+        }
+    }
+    auto& slot = g_tracker.storageCaps[g_tracker.storageCapNext % g_tracker.storageCaps.size()];
+    slot.modelHash64 = modelHash64;
+    slot.capacity = cap;
+    ++g_tracker.storageCapNext;
+    ReleaseSRWLockExclusive(&g_tracker.lock);
+}
+
+inline std::int32_t lookupStorageCap(std::uint64_t modelHash64) {
+    if (modelHash64 == 0) return 0;
+    AcquireSRWLockShared(&g_tracker.lock);
+    std::int32_t res = 0;
+    for (const auto& e : g_tracker.storageCaps) {
+        if (e.modelHash64 == modelHash64) {
+            res = e.capacity;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_tracker.lock);
+    return res;
+}
+
+inline bool hasShopSnapshot() {
+    AcquireSRWLockShared(&g_tracker.lock);
+    const bool ready = g_tracker.shop.hasSnapshot;
+    ReleaseSRWLockShared(&g_tracker.lock);
+    return ready;
+}
+
+inline void notifyFieldDirect(std::uint64_t fieldAddr) {
+    if (!slots[1].original || !isValidUserAddr(fieldAddr, 1)) return;
+    const bool prev = t_inPanelHook;
+    t_inPanelHook = true;
+    reinterpret_cast<FnNotifyFieldChanged>(slots[1].original)(fieldAddr);
+    t_inPanelHook = prev;
+}
+
+inline void flushPendingOffroad() {
+    PendingOffroadInject cmd{};
+    AcquireSRWLockExclusive(&g_tracker.lock);
+    if (g_tracker.offroadInject.pending) {
+        cmd = g_tracker.offroadInject;
+        g_tracker.offroadInject.pending = false;
+    }
+    ReleaseSRWLockExclusive(&g_tracker.lock);
+
+    if (!cmd.pending || !isCanonicalAddr(cmd.rcAddr, sizeof(RacingClassData))) return;
+    std::uint32_t curComp = 0;
+    if (readVal(cmd.rcAddr + offsetof(RacingClassData, secondaryCompType), curComp) && curComp == 0) {
+        writeVal<std::uint32_t>(cmd.rcAddr + offsetof(RacingClassData, secondaryCompType), cmd.compType);
+        writeVal<std::uint64_t>(cmd.rcAddr + offsetof(RacingClassData, secondaryDeltaLoc), cmd.deltaLoc);
+        notifyFieldDirect(cmd.rcAddr + offsetof(RacingClassData, secondaryCompType));
+        notifyFieldDirect(cmd.rcAddr + offsetof(RacingClassData, secondaryDeltaLoc));
+    }
+}
+
+inline void notifyFieldViaHost(const vise_host_api_v1*, std::uint64_t fieldAddr) {
+    // Call inner UIEVENTS::_EVENTS_UI_NOTIFY_FIELD_CHANGED (0x01517F10) directly instead of
+    // invoking the VISE-detoured script wrapper (0x044CC9A0), avoiding script-heap trampoline faults.
+    notifyFieldDirect(fieldAddr);
+}
+
+inline int quantizeBar10(float v) {
+    if (!std::isfinite(v)) return 0;
+    if (v < 0.0f) v = 0.0f;
+    if (v > 10.0f) v = 10.0f;
+    return static_cast<int>(std::lround(v * 10.0f));
+}
+
+inline void writeBarComparison(std::uint64_t barAddr, float target, float base, bool doCompare,
+                               bool useHost, const vise_host_api_v1* api) {
+    if (!isCanonicalAddr(barAddr, sizeof(StatBarData))) return;
+    const int t10 = quantizeBar10(target);
+    const int b10 = doCompare ? quantizeBar10(base) : t10;
+    const int d10 = t10 - b10;
+
+    const float fBase   = static_cast<float>(b10) / 10.0f;
+    const float fTarget = static_cast<float>(t10) / 10.0f;
+    const float fDelta  = static_cast<float>(d10) / 10.0f;
+    const std::int32_t compState = (d10 > 0) ? 0 : (d10 < 0 ? 1 : -1);
+
+    writeVal<std::uint8_t>(barAddr + offsetof(StatBarData, showBar), 1);
+    writeVal<float>(barAddr + offsetof(StatBarData, baseVal), fBase);
+    writeVal<float>(barAddr + offsetof(StatBarData, targetVal), fTarget);
+    writeVal<float>(barAddr + offsetof(StatBarData, value), fTarget);
+    writeVal<float>(barAddr + offsetof(StatBarData, delta), fDelta);
+    writeVal<std::int32_t>(barAddr + offsetof(StatBarData, compState), compState);
+
+    auto notify = [&](std::size_t off) {
+        if (useHost) notifyFieldViaHost(api, barAddr + off);
+        else notifyFieldDirect(barAddr + off);
+    };
+    notify(offsetof(StatBarData, showBar));
+    notify(offsetof(StatBarData, baseVal));
+    notify(offsetof(StatBarData, targetVal));
+    notify(offsetof(StatBarData, value));
+    notify(offsetof(StatBarData, delta));
+    notify(offsetof(StatBarData, compState));
+}
+
+// Intercept inner HUD::_CREATE_LOCALIZED_TEXT (0x03758AE0) to capture live Road & Off-Road
+// ratings and synthesize genuine engine-allocated LocalizedText deltas for _labelRacingClass.
+inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t context,
+                                        std::uint32_t labelHash, std::uint64_t argsArr) {
+    const auto orig = reinterpret_cast<FnHudCreateLocText>(slots[0].original);
+    if (t_inPanelHook || !outLoc) {
+        return orig(outLoc, context, labelHash, argsArr);
+    }
+
+    const ULONGLONG now = GetTickCount64();
+
+    if (labelHash == GameHash::kLabelRacingClass) {
+        t_rc = {};
+        t_rc.phase = 1;
+        t_rc.startTick = now;
+        // shared::func_044960 (L12894-12898) ALWAYS notifies &p0.f_E8 right before HUD::_CREATE_LOCALIZED_TEXT(0x00E253A3)!
+        if (t_lastNotifyAddr >= 0x100E8ULL && now <= t_lastNotifyTick + 15ULL) {
+            const std::uint64_t candP0 = t_lastNotifyAddr - StatPanelOffsets::kShowRacingClass;
+            if (isCanonicalAddr(candP0, 0xF8)) {
+                t_rc.candPanelAddr = candP0;
+            }
+        }
+        return orig(outLoc, context, labelHash, argsArr);
+    }
+
+    if (labelHash == GameHash::kLabelNumFormat && t_rc.phase >= 1 && t_rc.phase <= 2 &&
+        now <= t_rc.startTick + 80ULL) {
+        const int idx = t_rc.phase - 1;
+        ++t_rc.callsInPhase;
+
+        std::uint64_t valAddr = 0;
+        std::int32_t val = 0;
+        const bool gotInt = findBoxedInt32Addr(argsArr, valAddr, val);
+        if (gotInt && g_boxedIntTypeInfo.load(std::memory_order_relaxed) == 0 && valAddr >= 0x10008ULL) {
+            std::uint64_t ti = 0;
+            if (readVal(valAddr - 0x08ULL, ti) && isCanonicalAddr(ti, 0x20)) {
+                g_boxedIntTypeInfo.store(ti, std::memory_order_release);
+            }
+        }
+
+        const std::uint64_t ret = orig(outLoc, context, labelHash, argsArr);
+
+        if (!gotInt) return ret;
+
+        // If func_041716 called 0xD22A124D twice in the same phase, vanilla already computed a
+        // ModShop upgrade delta (call 1 = absDelta, call 2 = score); do not override it.
+        if (t_rc.callsInPhase >= 2) {
+            t_rc.hasNativeDelta[idx] = true;
+            t_rc.score[idx] = val;
+            t_rc.pendingComp[idx] = 0;
+            t_rc.pendingDeltaLoc[idx] = 0;
+            g_state.inStorageTab.store(false, std::memory_order_relaxed);
+            return ret;
+        }
+
+        t_rc.score[idx] = val;
+
+        const Config cfg = g_state.getConfig();
+        const BaselineState base = g_state.getBaseline();
+        const bool inShop = g_state.shopMenuOpen.load(std::memory_order_relaxed);
+        const bool sameBase = g_state.isFocusSameAsBaseline();
+
+        if (idx == 0 && now > t_lastCmpLog + 1000ULL) {
+            t_lastCmpLog = now;
+            char msg[192]{};
+            std::snprintf(msg, sizeof(msg),
+                          "[WAiNK Scanner] racing[0] seen: val=%d baseValid=%d baseRoad=%d inShop=%d sameBase=%d",
+                          val, base.valid ? 1 : 0, base.road, inShop ? 1 : 0, sameBase ? 1 : 0);
+            g_state.diagLog(msg);
+        }
+
+        // Inject comparison deltas in WAiNK (WAiNK runs via context 0xAF1BD607, NOT UiCameraApp).
+        // Never inject bogus deltas onto the player's own baseline vehicle or inside ModShop.
+        if (cfg.compareRacingClass && base.valid && !inShop && !sameBase) {
+            const std::int32_t baseScore = (idx == 0) ? base.road : base.offroad;
+            if (baseScore > 0 && val > 0 && val != baseScore && writable(valAddr, sizeof(std::int32_t))) {
+                const std::int32_t delta = val - baseScore;
+                const std::int32_t absDelta = (delta > 0) ? delta : -delta;
+                const std::uint32_t compType = (delta > 0) ? 1u : 2u;
+
+                std::uint64_t deltaRes = 0;
+                t_inPanelHook = true;
+                writeVal<std::int32_t>(valAddr, absDelta);
+                orig(&deltaRes, context, labelHash, argsArr);
+                writeVal<std::int32_t>(valAddr, val);
+                t_inPanelHook = false;
+
+                if (deltaRes != 0) {
+                    t_rc.pendingComp[idx] = compType;
+                    t_rc.pendingDeltaLoc[idx] = deltaRes;
+                    if (now > t_lastCmpLog + 1000ULL) {
+                        t_lastCmpLog = now;
+                        char msg[160]{};
+                        std::snprintf(msg, sizeof(msg),
+                                      "[WAiNK Scanner] cmp racing[%d]: val=%d base=%d delta=%+d comp=%u",
+                                      idx, val, baseScore, delta, compType);
+                        g_state.diagLog(msg);
+                    }
+                }
+            }
+        }
+        return ret;
+    }
+
+    if (labelHash == 0xC777F9C9u) {
+        std::uint64_t valAddr = 0;
+        std::int32_t val = 0;
+        const bool gotInt = findBoxedInt32Addr(argsArr, valAddr, val);
+        if (gotInt && g_boxedIntTypeInfo.load(std::memory_order_relaxed) == 0 && valAddr >= 0x10008ULL) {
+            std::uint64_t ti = 0;
+            if (readVal(valAddr - 0x08ULL, ti) && isCanonicalAddr(ti, 0x20)) {
+                g_boxedIntTypeInfo.store(ti, std::memory_order_release);
+            }
+        }
+        const std::uint64_t ret = orig(outLoc, context, labelHash, argsArr);
+        if (gotInt && *outLoc != 0) {
+            t_lastC7Loc = *outLoc;
+            t_lastC7Val = val;
+        }
+        return ret;
+    }
+
+    if (isBodyConditionLabel(labelHash)) {
+        const std::uint64_t ret = orig(outLoc, context, labelHash, argsArr);
+        if (*outLoc != 0) {
+            t_lastCondLoc = *outLoc;
+            t_lastCondHash = labelHash;
+        }
+        return ret;
+    }
+
+    return orig(outLoc, context, labelHash, argsArr);
+}
+
+// Intercept inner UIEVENTS::_EVENTS_UI_NOTIFY_FIELD_CHANGED (0x01517F10) to:
+//   (a) track & natively compare all 5 stat bars (type_7476FE65D0323C89),
+//   (b) track & inject Road/Off-Road comparison arrows/deltas into _labelRacingClass (p0.f_F0),
+//   (c) capture the Service/ModShop stat_info_panel baseline snapshot for the Storage tab (0x79EE712B),
+//   (d) emit live tuned vehicle stats to Luau for Fleet Cache & Baseline tracking.
+inline void onNotifyFieldChanged(std::uint64_t fieldAddr) {
+    const auto orig = reinterpret_cast<FnNotifyFieldChanged>(slots[1].original);
+    orig(fieldAddr);
+    if (t_inPanelHook) return;
+
+    if (!isValidUserAddr(fieldAddr, 1)) return;
+    t_lastNotifyAddr = fieldAddr;
+    t_lastNotifyTick = GetTickCount64();
+
+    // Track shop_controller_menu list focus changes: shared::func_846456 (L536771) unconditionally
+    // notifies &(shopMenuPtr->f_F8)->f_EE (2-byte aligned!) right before calling func_85BFD7 -> _GET_ITEM_VARIANT!
+    if (g_state.shopMenuOpen.load(std::memory_order_relaxed)) {
+        std::uint64_t listPtr = g_state.shopListPanelPtr.load(std::memory_order_relaxed);
+        if (listPtr == 0) {
+            const std::uint64_t smPtr = g_state.shopMenuPtr.load(std::memory_order_relaxed);
+            std::uint64_t cand = 0;
+            if (isCanonicalAddr(smPtr, 0x100) && readVal(smPtr + 0xF8, cand) && isCanonicalAddr(cand, 0xF0)) {
+                g_state.shopListPanelPtr.store(cand, std::memory_order_relaxed);
+                listPtr = cand;
+                char msg[160]{};
+                std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] shop listPtr resolved lazily: 0x%llX",
+                              static_cast<unsigned long long>(cand));
+                g_state.diagLog(msg);
+            }
+        }
+        if (listPtr != 0 && fieldAddr == listPtr + 0xEEULL) {
+            std::uint8_t eeVal = 0;
+            readVal(fieldAddr, eeVal);
+            const ULONGLONG nowEe = GetTickCount64();
+            // Arm timeout restore on EVERY f_F8+0xEE notification (shared::func_846456 L536771):
+            // if a stored vehicle is focused, onVehItemVariant cancels this within <1ms;
+            // if "Пусто", garage header, or tab switch, flushShopFocusTimeout restores the current bay car!
+            g_state.shopFocusArmTick.store(nowEe, std::memory_order_relaxed);
+            if (nowEe > t_lastEeLog + 500ULL) {
+                t_lastEeLog = nowEe;
+                char emsg[96]{};
+                std::snprintf(emsg, sizeof(emsg), "[WAiNK Scanner] shop list f_F8+0xEE val=%u", eeVal);
+                g_state.diagLog(emsg);
+            }
+            return;
+        }
+        // Tab switch off "На хранении" (shared::Method_12 L535128 notifies &shopMenuPtr->f_D8)
+        const std::uint64_t smPtr = g_state.shopMenuPtr.load(std::memory_order_relaxed);
+        if (smPtr != 0 && fieldAddr == smPtr + 0xD8ULL) {
+            g_state.shopFocusArmTick.store(GetTickCount64(), std::memory_order_relaxed);
+            return;
+        }
+        // Detect empty personal/garage slot "Пусто" (shared::func_9AC870 L487016 writes 0x187B491C & notifies!)
+        if (g_state.inStorageTab.load(std::memory_order_relaxed) && (fieldAddr % 4ULL) == 0) {
+            std::uint32_t val32 = 0;
+            if (readVal(fieldAddr, val32) && val32 == 0x187B491Cu) {
+                g_state.inStorageTab.store(false, std::memory_order_relaxed);
+                g_state.shopReapplyTicks.store(0, std::memory_order_relaxed);
+                g_state.pushEvent("ws:ui:shop_focus", R"({"tabStorage":false,"focusIdx":-3,"itemHash":0,"modelHex":""})");
+                return;
+            }
+            // Detect R3 page switch or header overwrite on stat_info_panel while a stored car is focused:
+            // re-apply the selected stored car on the next 2 ticks so all 3 pages stay consistent!
+            const std::uint64_t spPtr = g_state.shopStatPanelPtr.load(std::memory_order_relaxed);
+            if (spPtr != 0 &&
+                (fieldAddr == spPtr + 0x0CULL || fieldAddr == spPtr + 0x40ULL || fieldAddr == spPtr + 0x90ULL)) {
+                g_state.shopReapplyTicks.store(2, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    if ((fieldAddr % 4ULL) != 0) return;
+
+    // Track real UiCameraApp viewfinder visibility via UiCameraApp->f_30 (gamemodes L119897)
+    const std::uint64_t camPtr = g_state.cameraAppPtr.load(std::memory_order_relaxed);
+    if (camPtr != 0 && fieldAddr == camPtr + 0x30ULL) {
+        std::uint8_t vis = 0;
+        if (readVal(fieldAddr, vis)) {
+            const bool open = (vis != 0);
+            if (g_state.cameraAppOpen.exchange(open, std::memory_order_relaxed) != open) {
+                char msg[128]{};
+                std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] UiCameraApp active=%d (f_30)", open ? 1 : 0);
+                g_state.diagLog(msg);
+                char ev[96]{};
+                std::snprintf(ev, sizeof(ev), R"({"screen":"camera","open":%s,"ptr":"0x%llX"})",
+                              open ? "true" : "false", static_cast<unsigned long long>(camPtr));
+                g_state.pushEvent("ws:ui:screen", ev);
+            }
+        }
+        return;
+    }
+
+    // --- Part A0: Capture real Page 2 Storage Capacity (both Pay 'n' Spray AND WAiNK!) & Body Condition ---
+    // Note: Our own updateDetailPageRows runs with t_inPanelHook=true, so any live Method_22(1) / func_043AF8
+    // notification is genuine engine data that we cache persistently to disk via ws:panel:storage_cap!
+    if (fieldAddr >= 0x10020ULL) {
+        const std::uint64_t rowAddr = fieldAddr - 0x20ULL;
+        std::uint32_t rowLbl = 0;
+        std::uint64_t rowVal = 0;
+        if (readVal(rowAddr + 0x08ULL, rowLbl) && readVal(rowAddr + 0x20ULL, rowVal) && rowVal != 0) {
+            const bool inShopNow = g_state.shopMenuOpen.load(std::memory_order_relaxed);
+            if (rowLbl == 0xD514BF5Eu && rowVal == t_lastC7Loc && t_lastC7Val > 0 && t_lastC7Val <= 99) {
+                if (inShopNow) {
+                    AcquireSRWLockExclusive(&g_tracker.lock);
+                    g_tracker.shop.origStorageCap = t_lastC7Val;
+                    ReleaseSRWLockExclusive(&g_tracker.lock);
+                    const BaselineState b = g_state.getBaseline();
+                    if (b.baselineModel != 0) {
+                        cacheStorageCap(b.baselineModel, t_lastC7Val);
+                        char ev[128]{};
+                        std::snprintf(ev, sizeof(ev), R"({"src":"shop","cap":%d,"modelHex":"%016llX"})",
+                                      t_lastC7Val, static_cast<unsigned long long>(b.baselineModel));
+                        g_state.pushEvent("ws:panel:storage_cap", ev);
+                    }
+                } else {
+                    HandleBytes focus{};
+                    ULONGLONG fTick = 0;
+                    AcquireSRWLockShared(&g_state.lock);
+                    focus = g_state.lastFocusVeh;
+                    fTick = g_state.lastFocusTick;
+                    ReleaseSRWLockShared(&g_state.lock);
+                    if (!handleZero(focus) && GetTickCount64() <= fTick + 5000ULL) {
+                        char fhex[33]{};
+                        formatHexBytes16(focus, fhex);
+                        char ev[128]{};
+                        std::snprintf(ev, sizeof(ev), R"({"src":"waink","cap":%d,"focusHex":"%s"})",
+                                      t_lastC7Val, fhex);
+                        g_state.pushEvent("ws:panel:storage_cap", ev);
+                    }
+                }
+            } else if (inShopNow && rowLbl == 0x74B4D565u && rowVal == t_lastCondLoc && t_lastCondHash != 0) {
+                AcquireSRWLockExclusive(&g_tracker.lock);
+                g_tracker.shop.origCondHash = t_lastCondHash;
+                ReleaseSRWLockExclusive(&g_tracker.lock);
+            }
+        }
+    }
+
+    // --- Part A: Check if this notification is &bar->targetVal (+0x20) of one of the 5 stat bars ---
+    if (fieldAddr >= 0x10020ULL) {
+        const std::uint64_t barAddr = fieldAddr - offsetof(StatBarData, targetVal);
+        StatBarData bar{};
+        if (readVal(barAddr, bar)) {
+            const int idx = GameHash::statIndex(bar.labelHash);
+            if (idx >= 0 && validStatBar(bar)) {
+                // Note: in Pay 'n' Spray (shared L247437), targetVal (+0x20) is written BEFORE value (+0x10)!
+                // Using targetVal ensures we never capture 0.0f before value is written two instructions later.
+                const float liveVal = (bar.targetVal > 0.0f) ? bar.targetVal : bar.value;
+                StatBarData snapBar = bar;
+                snapBar.value = liveVal;
+
+                const bool inShop = g_state.shopMenuOpen.load(std::memory_order_relaxed);
+                const bool inStorage = g_state.inStorageTab.load(std::memory_order_relaxed);
+
+                AcquireSRWLockExclusive(&g_tracker.lock);
+                g_tracker.barAddrs[static_cast<std::size_t>(idx)] = barAddr;
+                g_tracker.barVals[static_cast<std::size_t>(idx)] = liveVal;
+                if (inShop && !inStorage && !g_tracker.shop.overwritten && bar.compState == -1) {
+                    g_tracker.shop.barAddrs[static_cast<std::size_t>(idx)] = barAddr;
+                    g_tracker.shop.origBars[static_cast<std::size_t>(idx)] = snapBar;
+                }
+                ReleaseSRWLockExclusive(&g_tracker.lock);
+
+                // Inject native 5-bar green/red comparison in WAiNK!
+                // Note: WAiNK uses context 0xAF1BD607 (not UiCameraApp), so gate on !inShop + !isFocusSameAsBaseline.
+                const Config cfg = g_state.getConfig();
+                if (!inShop && cfg.compareStatBars &&
+                    bar.compState == -1 && std::fabs(bar.delta) < 1e-4f &&
+                    !g_state.isFocusSameAsBaseline()) {
+                    const BaselineState base = g_state.getBaseline();
+                    if (base.valid) {
+                        const float bVal = base.bars[static_cast<std::size_t>(idx)];
+                        if (bVal > 0.0f || base.road > 0) {
+                            writeBarComparison(barAddr, liveVal, bVal, true, false, nullptr);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    // --- Part B: Track _labelRacingClass (p0.f_F0) during func_044960 ---
+    // Note: In shared::func_044960 (L12927 & L12978), primaryValLoc (+0x18) and secondaryValLoc (+0x40)
+    // ALWAYS fire notify (whereas primaryDeltaLoc/secondaryDeltaLoc are skipped when delta == 0!).
+    const ULONGLONG now = GetTickCount64();
+    if (t_rc.phase == 0 || now > t_rc.startTick + 120ULL) return;
+
+    // 1) Road primaryValLoc (+0x18, L12927): anchor rcAddr and advance to phase 2 (Off-Road)
+    if (t_rc.phase == 1 && t_rc.rcAddr == 0 && fieldAddr >= 0x10018ULL) {
+        const std::uint64_t candRc = fieldAddr - offsetof(RacingClassData, primaryValLoc);
+        RacingClassData rc{};
+        if (readVal(candRc, rc) && rc.labelLoc != 0 && rc.primaryValLoc != 0 && rc.primaryIcon == 0) {
+            t_rc.rcAddr = candRc;
+            t_rc.phase = 2;
+            t_rc.callsInPhase = 0;
+            std::uint64_t verifiedPanel = 0;
+            if (t_rc.candPanelAddr != 0) {
+                std::uint64_t rcPtrCheck = 0;
+                if (readVal(t_rc.candPanelAddr + StatPanelOffsets::kRacingClassPtr, rcPtrCheck) &&
+                    rcPtrCheck == candRc) {
+                    verifiedPanel = t_rc.candPanelAddr;
+                }
+            }
+            AcquireSRWLockExclusive(&g_tracker.lock);
+            g_tracker.lastRcAddr = candRc;
+            if (g_state.shopMenuOpen.load(std::memory_order_relaxed) && !g_tracker.shop.overwritten) {
+                g_tracker.shop.rcAddr = candRc;
+                if (verifiedPanel != 0) {
+                    g_tracker.shop.panelAddr = verifiedPanel;
+                    g_state.shopStatPanelPtr.store(verifiedPanel, std::memory_order_relaxed);
+                }
+            }
+            ReleaseSRWLockExclusive(&g_tracker.lock);
+        }
+        return;
+    }
+
+    if (t_rc.rcAddr == 0) return;
+
+    // 2) Off-Road secondaryValLoc (+0x40, L12978):
+    //    - Road block (L12929..12952) has ALREADY finished, so inject Road compType/deltaLoc safely NOW!
+    //    - Queue Off-Road compType/deltaLoc for immediate post-func_044960 tick flush (avoids L12987 overwrite).
+    //    - Capture full ModShop snapshot (hasSnapshot=true) and emit live_stats for Fleet Cache & Baseline.
+    if (t_rc.phase == 2 && fieldAddr == t_rc.rcAddr + offsetof(RacingClassData, secondaryValLoc)) {
+        if (t_rc.pendingComp[0] != 0 && t_rc.pendingDeltaLoc[0] != 0 && !t_rc.hasNativeDelta[0]) {
+            std::uint32_t curComp = 0;
+            if (readVal(t_rc.rcAddr + offsetof(RacingClassData, primaryCompType), curComp) && curComp == 0) {
+                writeVal<std::uint32_t>(t_rc.rcAddr + offsetof(RacingClassData, primaryCompType), t_rc.pendingComp[0]);
+                writeVal<std::uint64_t>(t_rc.rcAddr + offsetof(RacingClassData, primaryDeltaLoc), t_rc.pendingDeltaLoc[0]);
+                notifyFieldDirect(t_rc.rcAddr + offsetof(RacingClassData, primaryCompType));
+                notifyFieldDirect(t_rc.rcAddr + offsetof(RacingClassData, primaryDeltaLoc));
+            }
+        }
+
+        const bool inShop = g_state.shopMenuOpen.load(std::memory_order_relaxed);
+        const bool inStorage = g_state.inStorageTab.load(std::memory_order_relaxed);
+        std::array<float, 5> bars{};
+        bool justSnapshotted = false;
+        int snapBars = 0;
+        std::uint64_t snapPanel = 0;
+
+        AcquireSRWLockExclusive(&g_tracker.lock);
+        bars = g_tracker.barVals;
+
+        if (t_rc.pendingComp[1] != 0 && t_rc.pendingDeltaLoc[1] != 0 && !t_rc.hasNativeDelta[1]) {
+            g_tracker.offroadInject.pending = true;
+            g_tracker.offroadInject.rcAddr = t_rc.rcAddr;
+            g_tracker.offroadInject.compType = t_rc.pendingComp[1];
+            g_tracker.offroadInject.deltaLoc = t_rc.pendingDeltaLoc[1];
+        }
+
+        if (inShop && !inStorage && !g_tracker.shop.overwritten && !t_rc.hasNativeDelta[0] && !t_rc.hasNativeDelta[1]) {
+            RacingClassData rcSnap{};
+            if (readVal(t_rc.rcAddr, rcSnap)) {
+                g_tracker.shop.rcAddr = t_rc.rcAddr;
+                g_tracker.shop.origRc = rcSnap;
+                if (t_rc.score[0] > 0) g_tracker.shop.origRoad = t_rc.score[0];
+                if (t_rc.score[1] > 0) g_tracker.shop.origOffroad = t_rc.score[1];
+                const std::uint64_t sp = g_state.shopStatPanelPtr.load(std::memory_order_relaxed);
+                if (isCanonicalAddr(sp, 0xF8)) {
+                    g_tracker.shop.panelAddr = sp;
+                    readVal(sp + StatPanelOffsets::kBoostVisible, g_tracker.shop.origBoostVis);
+                    readVal(sp + StatPanelOffsets::kHasMake, g_tracker.shop.origHasMake);
+                    readVal(sp + StatPanelOffsets::kMakeLoc, g_tracker.shop.origMakeLoc);
+                    readVal(sp + StatPanelOffsets::kModelLoc, g_tracker.shop.origModelLoc);
+                    readVal(sp + StatPanelOffsets::kBrandTex, g_tracker.shop.origBrandTex);
+                }
+                for (std::size_t i = 0; i < 5; ++i) {
+                    if (g_tracker.shop.barAddrs[i] != 0) ++snapBars;
+                }
+                justSnapshotted = !g_tracker.shop.hasSnapshot;
+                snapPanel = g_tracker.shop.panelAddr;
+                g_tracker.shop.hasSnapshot = true;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_tracker.lock);
+
+        if (justSnapshotted) {
+            char msg[192]{};
+            std::snprintf(msg, sizeof(msg),
+                          "[WAiNK Scanner] shop snapshot ready: bars=%d rc=0x%llX panel=0x%llX",
+                          snapBars, static_cast<unsigned long long>(t_rc.rcAddr),
+                          static_cast<unsigned long long>(snapPanel));
+            g_state.diagLog(msg);
+        }
+
+        if (t_rc.score[0] > 0 || t_rc.score[1] > 0) {
+            const char* src = inShop ? "shop" : (g_state.cameraAppOpen.load(std::memory_order_relaxed) ? "waink" : "hud");
+            char payload[256]{};
+            std::snprintf(
+                payload, sizeof(payload),
+                R"({"src":"%s","road":%d,"offroad":%d,"bars":[%.2f,%.2f,%.2f,%.2f,%.2f],"nativeDelta":%s})",
+                src, t_rc.score[0], t_rc.score[1],
+                bars[0], bars[1], bars[2], bars[3], bars[4],
+                (t_rc.hasNativeDelta[0] || t_rc.hasNativeDelta[1]) ? "true" : "false");
+            g_state.pushEvent("ws:panel:live_stats", payload);
+        }
+
+        t_rc.phase = 0;
+    }
+}
+
+// Traverse live stat_info_panel->f_98 (List<Entry>, shared L247325 & L247402) and f_F0
+// so GC-relocated bar / RacingClass objects are always resolved freshly at apply/restore time!
+inline int resolveLivePanelPointers(std::uint64_t panelAddr,
+                                    std::array<std::uint64_t, 5>& outBars,
+                                    std::uint64_t& outRc) {
+    outBars = {};
+    outRc = 0;
+    if (!isCanonicalAddr(panelAddr, 0xF8)) return 0;
+
+    std::uint64_t rcPtr = 0;
+    if (readVal(panelAddr + StatPanelOffsets::kRacingClassPtr, rcPtr) &&
+        isCanonicalAddr(rcPtr, sizeof(RacingClassData))) {
+        RacingClassData rc{};
+        if (readVal(rcPtr, rc) && rc.labelLoc != 0 && rc.primaryValLoc != 0) {
+            outRc = rcPtr;
+        }
+    }
+
+    int found = 0;
+    std::uint64_t listObj = 0;
+    if (readVal(panelAddr + StatPanelOffsets::kStatListPtr, listObj) && isCanonicalAddr(listObj, 0x18)) {
+        std::uint64_t arrObj = 0;
+        std::uint32_t count = 0;
+        if (readVal(listObj + 0x08, arrObj) && readVal(listObj + 0x10, count) &&
+            isCanonicalAddr(arrObj, 0x30) && count >= 1 && count <= 16) {
+            std::uint32_t stride = 0;
+            if (readVal(arrObj + 0x10, stride) && (stride == 8 || stride == 16 || stride == 24 || stride == 32)) {
+                auto tryBar = [&](std::uint64_t candBar) -> bool {
+                    if (!isCanonicalAddr(candBar, sizeof(StatBarData))) return false;
+                    StatBarData check{};
+                    if (readVal(candBar, check) && validStatBar(check)) {
+                        const int idx = GameHash::statIndex(check.labelHash);
+                        if (idx >= 0 && idx < 5 && outBars[static_cast<std::size_t>(idx)] == 0) {
+                            outBars[static_cast<std::size_t>(idx)] = candBar;
+                            ++found;
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                for (std::uint32_t k = 0; k < count; ++k) {
+                    const std::uint64_t elemAddr = arrObj + 0x28ULL + static_cast<std::uint64_t>(k) * stride;
+                    if (stride == 8) {
+                        std::uint64_t entry = 0;
+                        if (!readVal(elemAddr, entry)) continue;
+                        if (tryBar(entry)) continue;
+                        std::uint64_t barPtr = 0;
+                        if (isCanonicalAddr(entry, 0x10) && readVal(entry + 0x08, barPtr)) {
+                            tryBar(barPtr);
+                        }
+                    } else {
+                        // Inline struct element (Method_34(k)->f_8): check +0x00 and +0x08 pointers
+                        std::uint64_t p0 = 0, p8 = 0;
+                        if (readVal(elemAddr, p0) && tryBar(p0)) continue;
+                        if (readVal(elemAddr + 0x08, p8)) tryBar(p8);
+                    }
+                }
+            }
+        }
+    }
+    return found;
+}
+
+inline bool isVehicleClassTag(std::uint32_t tag) {
+    switch (tag) {
+    case 0x79D9F935u: case 0x7B447DD1u: case 0x71951A8Cu: case 0x772201B8u:
+    case 0x683C8F2Eu: case 0x6999A47Cu: case 0x5BA9602Cu: case 0x5C1A0CE8u:
+    case 0x586D7D8Eu: case 0x58D5A45Bu: case 0x42BAA594u: case 0x503898DAu:
+    case 0x380AEAA6u: case 0x389A1D6Au: case 0x2A117B00u: case 0x2B2E7451u:
+    case 0x1ECA823Cu: case 0x274D14F6u: case 0x0EC93B76u: case 0x1A96ABFEu:
+    case 0x0504AC68u: case 0x0C5ED8DEu: case 0xF33C44ACu: case 0xF441A965u:
+    case 0xE6DE6B0Eu: case 0xF02AD8ABu: case 0xDB3F6097u: case 0xE6444FBBu:
+    case 0xB7B874F9u: case 0xD0BBC886u: case 0x9FC0DCC8u: case 0xB144D462u:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline std::uint32_t queryVehicleTypeTag(const vise_host_api_v1* api, std::uint64_t modelHash64,
+                                         bool& outIsMilitary) {
+    outIsMilitary = false;
+    if (!api || !api->invoke_native || modelHash64 == 0) return 0x75D5D338u;
+
+    std::uint64_t outArr = 0;
+    vise_native_ctx_v1 ctx{};
+    ctx.size = sizeof(ctx);
+    ctx.arg_count = 2;
+    ctx.args[0] = modelHash64;
+    ctx.args[1] = reinterpret_cast<std::uint64_t>(&outArr);
+
+    std::uint32_t matched = 0;
+    if (api->invoke_native(api->ctx, NativeHash::kVehGetAllModelTags, &ctx) == VISE_OK &&
+        isCanonicalAddr(outArr, 0x30)) {
+        std::uint32_t len = 0;
+        std::uint32_t stride = 0;
+        if (readVal(outArr + 0x08ULL, len) && readVal(outArr + 0x10ULL, stride) &&
+            stride == 4u && len > 0u && len <= 128u) {
+            constexpr std::uint32_t kMilitaryHash = joaat32_ci("military");
+            for (std::uint32_t i = 0; i < len; ++i) {
+                std::uint32_t tag = 0;
+                if (!readVal(outArr + 0x28ULL + static_cast<std::uint64_t>(i) * 4ULL, tag)) break;
+                if (tag == kMilitaryHash) outIsMilitary = true;
+                if (matched == 0 && isVehicleClassTag(tag)) matched = tag;
+            }
+        }
+    }
+    if (matched != 0) return matched;
+    if (modelHash64 == 0xC63881012176A9D4ULL) return 0x5BA9602Cu;
+    return 0x75D5D338u;
+}
+
+inline std::uint32_t queryVehicleMarketSegmentLabel(const vise_host_api_v1* api, std::uint64_t modelHash64,
+                                                    bool isMilitary) {
+    if (isMilitary) return 0x4F0C666Du;
+    if (!api || !api->invoke_native || modelHash64 == 0) return 0u;
+
+    vise_native_ctx_v1 ctx{};
+    ctx.size = sizeof(ctx);
+    ctx.arg_count = 1;
+    ctx.args[0] = modelHash64;
+    if (api->invoke_native(api->ctx, NativeHash::kVehGetMarketSegmentFromModel, &ctx) != VISE_OK ||
+        ctx.return_count < 1) {
+        return 0u;
+    }
+    switch (static_cast<std::uint32_t>(ctx.returns[0])) {
+    case 0x6DE9287Du: return 0x4293056Au;
+    case 0x97D12F8Fu: return 0xACF11F6Au;
+    case 0x3199C528u: return 0x800D9143u;
+    case 0x07BA1386u: return 0xEBE4027Au;
+    case 0x139B2589u: return 0x36752CC6u;
+    default:          return 0u;
+    }
+}
+
+inline std::uint32_t queryVehicleShopLabel(const vise_host_api_v1* api, std::uint32_t itemHash) {
+    constexpr std::uint32_t kDefaultNone = 0x2244E4C5u;
+    if (!api || !api->invoke_native || itemHash == 0) return kDefaultNone;
+
+    std::uint64_t outArr = 0;
+    vise_native_ctx_v1 ctx{};
+    ctx.size = sizeof(ctx);
+    ctx.arg_count = 2;
+    ctx.args[0] = static_cast<std::uint64_t>(itemHash);
+    ctx.args[1] = reinterpret_cast<std::uint64_t>(&outArr);
+
+    if (api->invoke_native(api->ctx, NativeHash::kVehGetShopTypesForItem, &ctx) == VISE_OK &&
+        isCanonicalAddr(outArr, 0x30)) {
+        std::uint32_t len = 0;
+        std::uint32_t stride = 0;
+        if (readVal(outArr + 0x08ULL, len) && readVal(outArr + 0x10ULL, stride) &&
+            stride == 4u && len > 0u && len <= 64u) {
+            std::int32_t shopType = -1;
+            if (readVal(outArr + 0x28ULL, shopType)) {
+                switch (shopType) {
+                case 6:  return 0x95637E36u;
+                case 4:  return 0xE52A8F2Cu;
+                case 0:  return 0x90CE7CDAu;
+                case 5:  return 0xE3F6138Bu;
+                case 3:  return 0x939905DDu;
+                case 10: return 0xFFCE56E8u;
+                case 2:  return 0x5E6E42E9u;
+                case 14: return 0xB36F4D29u;
+                case 13: return 0x1C64FE32u;
+                case 12: return 0xC69CEF01u;
+                default: return kDefaultNone;
+                }
+            }
+        }
+    }
+    return kDefaultNone;
+}
+
+inline void queryVehicleYearAndSeats(const vise_host_api_v1* api, std::uint64_t modelHash64,
+                                     std::int32_t& year, std::int32_t& seats) {
+    if (!api || !api->invoke_native || modelHash64 == 0) return;
+
+    vise_native_ctx_v1 yctx{};
+    yctx.size = sizeof(yctx);
+    yctx.arg_count = 1;
+    yctx.args[0] = modelHash64;
+    if (api->invoke_native(api->ctx, NativeHash::kVehGetYearFromModel, &yctx) == VISE_OK &&
+        yctx.return_count >= 1) {
+        const auto y = static_cast<std::int32_t>(yctx.returns[0]);
+        if (y >= 1900 && y <= 2099) year = y;
+    }
+
+    vise_native_ctx_v1 sctx{};
+    sctx.size = sizeof(sctx);
+    sctx.arg_count = 1;
+    sctx.args[0] = modelHash64;
+    if (api->invoke_native(api->ctx, NativeHash::kVehGetModelSeats, &sctx) == VISE_OK &&
+        sctx.return_count >= 1) {
+        const auto s = static_cast<std::int32_t>(sctx.returns[0]);
+        if (s > 0 && s <= 20) seats = s;
+    }
+}
+
+struct DetailRowAudit {
+    int updated = 0;
+    std::int32_t year = 0;
+    std::int32_t seats = 0;
+    std::int32_t storageCap = 0;
+    std::uint32_t typeHash = 0;
+    std::uint32_t segHash = 0;
+    std::uint32_t shopHash = 0;
+};
+
+// Update ALL 6 Page 2 Details rows (type_139BF5C754FA8099 in panel->f_98) with genuine engine
+// metadata for the selected stored vehicle (Type, Period+Segment, Seats, Storage, Condition, Shop)
+// or restore the current bay vehicle cleanly with fresh LocalizedText objects!
+// Verified offsets from shared::type_3C07A8C8F4DE43FA::Method_22 (L798915-799070):
+//   +0x08 (u32): labelHash (0x8009F4BA Type, 0xE4C7375A Era, 0x8FD61782 Seats,
+//                           0xD514BF5E Storage, 0x74B4D565 Condition, 0x8762FC71 Shop)
+//   +0x20 (u64): LocalizedText* _valueRawText
+//   +0x30 (u8):  bool hasValue
+inline DetailRowAudit updateDetailPageRows(const vise_host_api_v1* api, const ShopPanelSnapshot& snap,
+                                           const PanelApplyCmd& cmd, bool restoring) {
+    DetailRowAudit out{};
+    if (!isCanonicalAddr(snap.panelAddr, 0xF8)) return out;
+    std::uint64_t listObj = 0;
+    if (!readVal(snap.panelAddr + StatPanelOffsets::kStatListPtr, listObj) || !isCanonicalAddr(listObj, 0x18))
+        return out;
+    std::uint64_t arrObj = 0;
+    std::uint32_t count = 0;
+    if (!readVal(listObj + 0x08, arrObj) || !readVal(listObj + 0x10, count) ||
+        !isCanonicalAddr(arrObj, 0x30) || count < 1 || count > 16)
+        return out;
+    std::uint32_t stride = 0;
+    if (!readVal(arrObj + 0x10, stride) || (stride != 8 && stride != 16 && stride != 24 && stride != 32))
+        return out;
+
+    auto isDetailLabel = [](std::uint32_t h) -> bool {
+        return h == 0x8009F4BAu || h == 0xE4C7375Au || h == 0x8FD61782u ||
+               h == 0xD514BF5Eu || h == 0x74B4D565u || h == 0x8762FC71u;
+    };
+
+    // Quick pre-scan: only query metadata natives if panel->f_98 actually contains Page 2 detail rows!
+    bool hasAnyDetail = false;
+    auto checkRow = [&](std::uint64_t rowPtr) -> bool {
+        if (!isCanonicalAddr(rowPtr, 0x34)) return false;
+        std::uint32_t lbl = 0;
+        return readVal(rowPtr + 0x08, lbl) && isDetailLabel(lbl);
+    };
+    for (std::uint32_t k = 0; k < count && !hasAnyDetail; ++k) {
+        const std::uint64_t elemAddr = arrObj + 0x28ULL + static_cast<std::uint64_t>(k) * stride;
+        if (stride == 8) {
+            std::uint64_t entry = 0;
+            if (!readVal(elemAddr, entry)) continue;
+            if (checkRow(entry)) { hasAnyDetail = true; break; }
+            std::uint64_t ptr = 0;
+            if (isCanonicalAddr(entry, 0x10) && readVal(entry + 0x08, ptr) && checkRow(ptr)) {
+                hasAnyDetail = true;
+            }
+        } else {
+            std::uint64_t p0 = 0, p8 = 0;
+            if ((readVal(elemAddr, p0) && checkRow(p0)) || (readVal(elemAddr + 0x08, p8) && checkRow(p8))) {
+                hasAnyDetail = true;
+            }
+        }
+    }
+    if (!hasAnyDetail) return out;
+
+    // Query fresh native vehicle metadata directly from engine tables (zero entity spawning needed)
+    out.year = cmd.year;
+    out.seats = cmd.seats;
+    queryVehicleYearAndSeats(api, cmd.modelHash64, out.year, out.seats);
+
+    bool isMilitary = false;
+    out.typeHash = queryVehicleTypeTag(api, cmd.modelHash64, isMilitary);
+    out.segHash  = queryVehicleMarketSegmentLabel(api, cmd.modelHash64, isMilitary);
+    out.shopHash = queryVehicleShopLabel(api, cmd.itemHash);
+    if (restoring) {
+        out.storageCap = snap.origStorageCap > 0 ? snap.origStorageCap
+                                                 : (cmd.storageCap > 0 ? cmd.storageCap : lookupStorageCap(cmd.modelHash64));
+    } else {
+        out.storageCap = cmd.storageCap > 0 ? cmd.storageCap : lookupStorageCap(cmd.modelHash64);
+    }
+
+    constexpr std::uint32_t kFallbackNone = 0x2244E4C5u;
+    auto writeRowLoc = [&](std::uint64_t rowPtr, std::uint64_t loc) {
+        if (loc == 0) loc = createNativeLabelLocText(kFallbackNone);
+        writeVal<std::uint64_t>(rowPtr + 0x20, loc);
+        writeVal<std::uint8_t>(rowPtr + 0x30, loc != 0 ? 1u : 0u);
+        notifyFieldViaHost(api, rowPtr + 0x30);
+        notifyFieldViaHost(api, rowPtr + 0x20);
+        ++out.updated;
+    };
+
+    auto processRow = [&](std::uint64_t rowPtr) -> bool {
+        if (!isCanonicalAddr(rowPtr, 0x34)) return false;
+        std::uint32_t lbl = 0;
+        if (!readVal(rowPtr + 0x08, lbl) || !isDetailLabel(lbl)) return false;
+
+        switch (lbl) {
+        case 0x8009F4BAu: { // Type / Class (e.g. Купе, Внедорожник, Пикап, Лоурайдер)
+            writeRowLoc(rowPtr, createNativeLabelLocText(out.typeHash));
+            return true;
+        }
+        case 0xE4C7375Au: { // Period + Market Segment (e.g. "1970-Е\nКЛАССИКА")
+            const std::uint64_t decLoc = (out.year >= 1900 && out.year <= 2099)
+                ? createNativeIntLocTextWithLabel(0x3731983Cu, out.year / 10)
+                : 0ULL;
+            const std::uint64_t segLoc = out.segHash != 0 ? createNativeLabelLocText(out.segHash) : 0ULL;
+            std::uint64_t eraLoc = 0;
+            if (decLoc != 0 && segLoc != 0) {
+                eraLoc = createNativeLoc2Args(0x84092EBCu, decLoc, segLoc);
+                if (eraLoc == 0) eraLoc = decLoc;
+            } else {
+                eraLoc = decLoc != 0 ? decLoc : segLoc;
+            }
+            writeRowLoc(rowPtr, eraLoc);
+            return true;
+        }
+        case 0x8FD61782u: { // Seats ("2", "4")
+            std::uint64_t loc = 0;
+            if (out.seats > 0 && out.seats <= 20) {
+                loc = createNativeIntLocTextWithLabel(0xC777F9C9u, out.seats);
+                if (loc == 0) loc = createNativeIntLocText(out.seats);
+            }
+            writeRowLoc(rowPtr, loc);
+            return true;
+        }
+        case 0xD514BF5Eu: { // Storage / Trunk Capacity (cached or bay car; "—" if uncached stored car)
+            std::uint64_t loc = 0;
+            if (out.storageCap > 0 && out.storageCap <= 99) {
+                loc = createNativeIntLocTextWithLabel(0xC777F9C9u, out.storageCap);
+                if (loc == 0) loc = createNativeIntLocText(out.storageCap);
+            }
+            writeRowLoc(rowPtr, loc);
+            return true;
+        }
+        case 0x74B4D565u: { // Body Condition (live entity damage: restore bay car hash; "—" for unspawned stored car)
+            const std::uint32_t condHash = (restoring && snap.origCondHash != 0) ? snap.origCondHash : kFallbackNone;
+            writeRowLoc(rowPtr, createNativeLabelLocText(condHash));
+            return true;
+        }
+        case 0x8762FC71u: { // Specialty Shop / Profile (e.g. Лоурайдеры + icon, Вездеходы + icon)
+            writeRowLoc(rowPtr, createNativeLabelLocText(out.shopHash));
+            return true;
+        }
+        default:
+            return false;
+        }
+    };
+
+    for (std::uint32_t k = 0; k < count; ++k) {
+        const std::uint64_t elemAddr = arrObj + 0x28ULL + static_cast<std::uint64_t>(k) * stride;
+        if (stride == 8) {
+            std::uint64_t entry = 0;
+            if (!readVal(elemAddr, entry)) continue;
+            if (processRow(entry)) continue;
+            std::uint64_t ptr = 0;
+            if (isCanonicalAddr(entry, 0x10) && readVal(entry + 0x08, ptr)) {
+                processRow(ptr);
+            }
+        } else {
+            std::uint64_t p0 = 0, p8 = 0;
+            if (readVal(elemAddr, p0) && processRow(p0)) continue;
+            if (readVal(elemAddr + 0x08, p8)) processRow(p8);
+        }
+    }
+    return out;
+}
+
+// Called on script tick thread: apply selected stored vehicle stats directly into the
+// bottom-right native stat_info_panel (shop_controller_menu->f_108) on tab 0x79EE712B.
+// Works consistently across ALL 3 R3 pages (Stats, Details, and Collapsed)!
+inline bool applyStoragePanel(const vise_host_api_v1* api, const PanelApplyCmd& cmd) {
+    if (!api || !g_state.shopMenuOpen.load(std::memory_order_relaxed))
+        return false;
+
+    AcquireSRWLockExclusive(&g_tracker.lock);
+    auto& sp = g_tracker.shop;
+    const std::uint64_t livePanelPtr = g_state.shopStatPanelPtr.load(std::memory_order_relaxed);
+    if (isCanonicalAddr(livePanelPtr, 0xF8) && (sp.panelAddr == 0 || !sp.overwritten)) {
+        if (sp.panelAddr != livePanelPtr) {
+            sp.panelAddr = livePanelPtr;
+            readVal(livePanelPtr + StatPanelOffsets::kBoostVisible, sp.origBoostVis);
+            readVal(livePanelPtr + StatPanelOffsets::kHasMake, sp.origHasMake);
+            readVal(livePanelPtr + StatPanelOffsets::kMakeLoc, sp.origMakeLoc);
+            readVal(livePanelPtr + StatPanelOffsets::kModelLoc, sp.origModelLoc);
+            readVal(livePanelPtr + StatPanelOffsets::kBrandTex, sp.origBrandTex);
+        }
+    }
+
+    // 1) Resolve fresh post-GC bar & RacingClass pointers directly from panelAddr->f_98 and panelAddr->f_F0
+    std::array<std::uint64_t, 5> liveBars{};
+    std::uint64_t liveRc = 0;
+    int validBars = resolveLivePanelPointers(sp.panelAddr, liveBars, liveRc);
+    if (liveRc != 0) {
+        if (!sp.overwritten) {
+            sp.rcAddr = liveRc;
+            readVal(liveRc, sp.origRc);
+        } else {
+            sp.rcAddr = liveRc;
+        }
+    } else if (sp.rcAddr == 0 && isCanonicalAddr(g_tracker.lastRcAddr, sizeof(RacingClassData))) {
+        sp.rcAddr = g_tracker.lastRcAddr;
+        readVal(sp.rcAddr, sp.origRc);
+    }
+
+    // 2) Fill any bar slots from cached barAddrs if f_98 traversal missed them (only on Stats page)
+    for (std::size_t i = 0; i < 5; ++i) {
+        if (liveBars[i] != 0) {
+            StatBarData check{};
+            if (!sp.overwritten && readVal(liveBars[i], check)) {
+                sp.origBars[i] = check;
+            }
+            sp.barAddrs[i] = liveBars[i];
+            continue;
+        }
+        std::uint64_t addr = sp.barAddrs[i] ? sp.barAddrs[i] : g_tracker.barAddrs[i];
+        StatBarData check{};
+        if (addr && readVal(addr, check) && GameHash::statIndex(check.labelHash) == static_cast<int>(i) && validStatBar(check)) {
+            if (!sp.overwritten) {
+                sp.barAddrs[i] = addr;
+                sp.origBars[i] = check;
+            }
+            liveBars[i] = addr;
+            ++validBars;
+        }
+    }
+
+    const bool hasRc = isCanonicalAddr(sp.rcAddr, sizeof(RacingClassData));
+    std::uint64_t rcCheck = 0;
+    const bool hasPanel = isCanonicalAddr(sp.panelAddr, 0xF8) && hasRc &&
+                          readVal(sp.panelAddr + StatPanelOffsets::kRacingClassPtr, rcCheck) &&
+                          rcCheck == sp.rcAddr;
+    if (!sp.hasSnapshot || (!hasPanel && validBars < 5)) {
+        ReleaseSRWLockExclusive(&g_tracker.lock);
+        return false;
+    }
+
+    if (!sp.overwritten) {
+        sp.hasSnapshot = true;
+        sp.overwritten = true;
+    }
+    const ShopPanelSnapshot snap = sp;
+    ReleaseSRWLockExclusive(&g_tracker.lock);
+
+    // 1. Update native header (Make, Model Name, Manufacturer Watermark, Boost badge) on ALL pages!
+    if (hasPanel) {
+        writeVal<std::uint8_t>(snap.panelAddr + StatPanelOffsets::kBoostVisible, cmd.hasBoost ? 1u : 0u);
+        notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kBoostVisible);
+
+        const std::uint64_t freshMakeLoc = cmd.makeHash != 0 ? createNativeLabelLocText(cmd.makeHash) : cmd.makeLoc;
+        const std::uint64_t freshModelLoc = cmd.modelHash != 0 ? createNativeLabelLocText(cmd.modelHash) : cmd.modelLoc;
+        if (freshMakeLoc != 0) {
+            writeVal<std::uint8_t>(snap.panelAddr + StatPanelOffsets::kHasMake, 1u);
+            writeVal<std::uint64_t>(snap.panelAddr + StatPanelOffsets::kMakeLoc, freshMakeLoc);
+            notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kHasMake);
+            notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kMakeLoc);
+        }
+        if (freshModelLoc != 0) {
+            writeVal<std::uint64_t>(snap.panelAddr + StatPanelOffsets::kModelLoc, freshModelLoc);
+            notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kModelLoc);
+        }
+        if (cmd.modelHash64 != 0 && api->invoke_native) {
+            vise_native_ctx_v1 mctx{};
+            mctx.size = sizeof(mctx);
+            mctx.arg_count = 1;
+            mctx.args[0] = cmd.modelHash64;
+            if (api->invoke_native(api->ctx, NativeHash::kVehGetManufacturerTexFromModel, &mctx) == VISE_OK &&
+                mctx.return_count >= 1 && mctx.returns[0] != 0) {
+                writeVal<std::uint64_t>(snap.panelAddr + StatPanelOffsets::kBrandTex, mctx.returns[0]);
+                notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kBrandTex);
+            }
+        }
+    }
+
+    // 2. If currently on Page 2 (Details: type_139BF5C754FA8099 rows), update ALL 6 detail rows!
+    const DetailRowAudit detailAudit = hasPanel ? updateDetailPageRows(api, snap, cmd, false) : DetailRowAudit{};
+
+    // 3. If currently on Page 1 (Stats: 5 stat bars), update all 5 bars with green/red comparison vs current car!
+    if (validBars >= 5 && detailAudit.updated == 0) {
+        for (std::size_t i = 0; i < 5; ++i) {
+            if (!snap.barAddrs[i]) continue;
+            const float baseVal = cmd.hasBase ? cmd.baseBars[i] : snap.origBars[i].value;
+            writeBarComparison(snap.barAddrs[i], cmd.bars[i], baseVal, cmd.compareBars, true, api);
+        }
+    }
+
+    // 4. Update native bottom _labelRacingClass (Road & Off-Road + green/red arrows & deltas!)
+    //    Synthesize genuine native integer LocalizedText via 0xD22A124D ("~1~") directly in C++!
+    std::uint64_t roadLoc = cmd.roadValLoc;
+    std::uint64_t offLoc  = cmd.offValLoc;
+    std::uint64_t rDelLoc = cmd.roadDeltaLoc;
+    std::uint64_t oDelLoc = cmd.offDeltaLoc;
+    if (hasRc) {
+        if (cmd.road > 0) {
+            const std::uint64_t nat = createNativeIntLocText(cmd.road);
+            if (nat != 0) roadLoc = nat;
+        }
+        if (cmd.offroad > 0) {
+            const std::uint64_t nat = createNativeIntLocText(cmd.offroad);
+            if (nat != 0) offLoc = nat;
+        }
+        const std::uint32_t rComp = cmd.compareRacing ? cmd.roadComp : 0u;
+        if (rComp != 0 && cmd.roadAbsDelta > 0) {
+            const std::uint64_t nat = createNativeIntLocText(cmd.roadAbsDelta);
+            if (nat != 0) rDelLoc = nat;
+        }
+        const std::uint32_t oComp = cmd.compareRacing ? cmd.offComp : 0u;
+        if (oComp != 0 && cmd.offAbsDelta > 0) {
+            const std::uint64_t nat = createNativeIntLocText(cmd.offAbsDelta);
+            if (nat != 0) oDelLoc = nat;
+        }
+
+        if (roadLoc != 0) {
+            writeVal<std::uint64_t>(snap.rcAddr + offsetof(RacingClassData, primaryValLoc), roadLoc);
+            notifyFieldViaHost(api, snap.rcAddr + offsetof(RacingClassData, primaryValLoc));
+        }
+        writeVal<std::uint32_t>(snap.rcAddr + offsetof(RacingClassData, primaryCompType), rComp);
+        writeVal<std::uint64_t>(snap.rcAddr + offsetof(RacingClassData, primaryDeltaLoc), rComp ? rDelLoc : 0ULL);
+        notifyFieldViaHost(api, snap.rcAddr + offsetof(RacingClassData, primaryCompType));
+        notifyFieldViaHost(api, snap.rcAddr + offsetof(RacingClassData, primaryDeltaLoc));
+
+        if (offLoc != 0) {
+            writeVal<std::uint64_t>(snap.rcAddr + offsetof(RacingClassData, secondaryValLoc), offLoc);
+            notifyFieldViaHost(api, snap.rcAddr + offsetof(RacingClassData, secondaryValLoc));
+        }
+        writeVal<std::uint32_t>(snap.rcAddr + offsetof(RacingClassData, secondaryCompType), oComp);
+        writeVal<std::uint64_t>(snap.rcAddr + offsetof(RacingClassData, secondaryDeltaLoc), oComp ? oDelLoc : 0ULL);
+        notifyFieldViaHost(api, snap.rcAddr + offsetof(RacingClassData, secondaryCompType));
+        notifyFieldViaHost(api, snap.rcAddr + offsetof(RacingClassData, secondaryDeltaLoc));
+    }
+
+    {
+        char msg[256]{};
+        std::snprintf(msg, sizeof(msg),
+                      "[WAiNK Scanner] applyStoragePanel OK: model=0x%016llX item=0x%08X b0=%.1f rd=%d off=%d details=%d yr=%d st=%d tp=0x%08X sp=0x%08X",
+                      static_cast<unsigned long long>(cmd.modelHash64), cmd.itemHash, cmd.bars[0],
+                      cmd.road, cmd.offroad, detailAudit.updated,
+                      detailAudit.year, detailAudit.seats, detailAudit.typeHash, detailAudit.shopHash);
+        g_state.diagLog(msg);
+    }
+    return true;
+}
+
+// Restore the current car's (this.f_98) original native stat_info_panel state cleanly with
+// FRESH LocalizedText objects (never stale GC-reclaimed origMakeLoc/origModelLoc/origRc pointers!).
+inline void restoreShopPanel(const vise_host_api_v1* api, const PanelApplyCmd& cmd) {
+    AcquireSRWLockExclusive(&g_tracker.lock);
+    if (!g_tracker.shop.overwritten || !g_tracker.shop.hasSnapshot) {
+        g_tracker.shop.overwritten = false;
+        ReleaseSRWLockExclusive(&g_tracker.lock);
+        return;
+    }
+    const ShopPanelSnapshot snap = g_tracker.shop;
+    g_tracker.shop.overwritten = false;
+    ReleaseSRWLockExclusive(&g_tracker.lock);
+
+    if (!api || !g_state.shopMenuOpen.load(std::memory_order_relaxed))
+        return;
+
+    std::array<std::uint64_t, 5> liveBars{};
+    std::uint64_t liveRc = 0;
+    resolveLivePanelPointers(snap.panelAddr, liveBars, liveRc);
+
+    for (std::size_t i = 0; i < 5; ++i) {
+        const std::uint64_t bAddr = liveBars[i] ? liveBars[i] : snap.barAddrs[i];
+        if (!bAddr) continue;
+        StatBarData check{};
+        if (!readVal(bAddr, check) || GameHash::statIndex(check.labelHash) != static_cast<int>(i))
+            continue;
+        writeBarComparison(bAddr, snap.origBars[i].value, snap.origBars[i].value, false, true, api);
+    }
+
+    if (isCanonicalAddr(snap.panelAddr, 0xF8)) {
+        writeVal<std::uint8_t>(snap.panelAddr + StatPanelOffsets::kBoostVisible, snap.origBoostVis);
+        notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kBoostVisible);
+
+        const std::uint64_t makeLoc = cmd.makeHash != 0 ? createNativeLabelLocText(cmd.makeHash)
+                                                        : (cmd.makeLoc != 0 ? cmd.makeLoc : snap.origMakeLoc);
+        const std::uint64_t modelLoc = cmd.modelHash != 0 ? createNativeLabelLocText(cmd.modelHash)
+                                                          : (cmd.modelLoc != 0 ? cmd.modelLoc : snap.origModelLoc);
+        writeVal<std::uint8_t>(snap.panelAddr + StatPanelOffsets::kHasMake, makeLoc != 0 ? 1u : snap.origHasMake);
+        if (makeLoc != 0) writeVal<std::uint64_t>(snap.panelAddr + StatPanelOffsets::kMakeLoc, makeLoc);
+        if (modelLoc != 0) writeVal<std::uint64_t>(snap.panelAddr + StatPanelOffsets::kModelLoc, modelLoc);
+        writeVal<std::uint64_t>(snap.panelAddr + StatPanelOffsets::kBrandTex, snap.origBrandTex);
+        notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kHasMake);
+        notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kMakeLoc);
+        notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kModelLoc);
+        notifyFieldViaHost(api, snap.panelAddr + StatPanelOffsets::kBrandTex);
+
+        // Restore Page 2 detail rows cleanly for current bay car with fresh LocalizedText!
+        updateDetailPageRows(api, snap, cmd, true);
+    }
+
+    const std::uint64_t rcAddr = liveRc ? liveRc : snap.rcAddr;
+    if (isCanonicalAddr(rcAddr, sizeof(RacingClassData))) {
+        const std::int32_t roadVal = snap.origRoad > 0 ? snap.origRoad : cmd.road;
+        const std::int32_t offVal  = snap.origOffroad > 0 ? snap.origOffroad : cmd.offroad;
+        const std::uint64_t freshRoadLoc = roadVal > 0 ? createNativeIntLocText(roadVal) : snap.origRc.primaryValLoc;
+        const std::uint64_t freshOffLoc  = offVal  > 0 ? createNativeIntLocText(offVal)  : snap.origRc.secondaryValLoc;
+
+        if (freshRoadLoc != 0) {
+            writeVal<std::uint64_t>(rcAddr + offsetof(RacingClassData, primaryValLoc), freshRoadLoc);
+        }
+        writeVal<std::uint32_t>(rcAddr + offsetof(RacingClassData, primaryCompType), 0u);
+        writeVal<std::uint64_t>(rcAddr + offsetof(RacingClassData, primaryDeltaLoc), 0ULL);
+        notifyFieldViaHost(api, rcAddr + offsetof(RacingClassData, primaryValLoc));
+        notifyFieldViaHost(api, rcAddr + offsetof(RacingClassData, primaryCompType));
+        notifyFieldViaHost(api, rcAddr + offsetof(RacingClassData, primaryDeltaLoc));
+
+        if (freshOffLoc != 0) {
+            writeVal<std::uint64_t>(rcAddr + offsetof(RacingClassData, secondaryValLoc), freshOffLoc);
+        }
+        writeVal<std::uint32_t>(rcAddr + offsetof(RacingClassData, secondaryCompType), 0u);
+        writeVal<std::uint64_t>(rcAddr + offsetof(RacingClassData, secondaryDeltaLoc), 0ULL);
+        notifyFieldViaHost(api, rcAddr + offsetof(RacingClassData, secondaryValLoc));
+        notifyFieldViaHost(api, rcAddr + offsetof(RacingClassData, secondaryCompType));
+        notifyFieldViaHost(api, rcAddr + offsetof(RacingClassData, secondaryDeltaLoc));
+    }
+    g_state.diagLog("[WAiNK Scanner] restoreShopPanel OK (fresh LocalizedText)");
+}
+
+inline void clearShopSnapshot() {
+    AcquireSRWLockExclusive(&g_tracker.lock);
+    g_tracker.shop = {};
+    ReleaseSRWLockExclusive(&g_tracker.lock);
+}
+
+inline unsigned start(const vise_host_api_v1* api, std::uint64_t) {
+    unsigned mask = 0;
+    for (std::size_t i = 0; i < std::size(slots); ++i) {
+        auto& s = slots[i];
+        vise_hook_desc_v1 d{};
+        d.size = sizeof(d);
+        d.target_rva = s.rva;
+        d.expected = s.prologue.data();
+        d.expected_len = static_cast<std::uint32_t>(s.prologue.size());
+        d.detour = s.detour;
+        d.original = &s.original;
+        if (api->register_hook(api->ctx, &d, &s.handle) == VISE_OK) {
+            mask |= (1u << i);
+        } else {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] WARN hook failed: %s @ +0x%08llX",
+                          s.name, static_cast<unsigned long long>(s.rva));
+            vise::Host(api).log(VISE_LOG_WARN, msg);
+        }
+    }
+    return mask;
+}
+
+inline void stop(const vise_host_api_v1* api) {
+    clearShopSnapshot();
+    for (auto& s : slots) {
+        if (vise_handle_valid(s.handle) && api->unregister_hook(api->ctx, s.handle) == VISE_OK) {
+            s.handle = {};
+        }
+    }
+}
+
+} // namespace ws::hooks_panel

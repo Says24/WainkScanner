@@ -1,0 +1,25 @@
+# Build outputs
+build/
+dist/
+out/
+.vs/
+*.user
+*.suo
+
+# Compiled binaries and debug artifacts
+*.asi
+*.dll
+*.exe
+*.lib
+*.exp
+*.obj
+*.pdb
+*.ilk
+*.zip
+
+# Runtime logs and local caches
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
