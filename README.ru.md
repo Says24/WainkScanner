@@ -15,19 +15,19 @@
 
 - **Grand Theft Auto VI** — сборка Scarlett `1.0.2.1` (только одиночный офлайн-режим)
 - **VISE (VI Script Extender)** — `v0.9.7` или новее ([letilav0/VISE](https://github.com/letilav0/VISE))
-- Любой ПК-раннер с установленным VISE (`larp-more-better`, `VODKA`, `LarpCity`, `AmericasLauncher` и др.)
+- Любой ПК-раннер с установленным VISE (`VODKA`, `LarpCity`, `AmericasLauncher`, `larp-more-better` и др.)
 - **Microsoft Visual C++ Redistributable 2022 (x64)**
 
 ## Установка
 
 1. Сделайте резервную копию сохранений.
-2. Убедитесь, что в папке `bin` вашего раннера установлен **VISE `0.9.7+`** (там, где находятся `vise.ini`, `plugins/` и `scripts/`):
-   - **larp-more-better (LMB):** `%LOCALAPPDATA%\larp-more-better\bin`
-   - **Другие раннеры:** `<папка_раннера>\bin`
-3. Скачайте актуальный `WainkScanner-v1.0.0.zip` со страницы [Releases](https://github.com/Says24/WainkScanner/releases) и распакуйте его прямо в эту папку `bin`, сохраняя структуру папок:
+2. Убедитесь, что в папке вашего раннера установлен **VISE `0.9.7+`** (папка, где находятся `vise.ini`, `plugins/` и `scripts/`):
+   - **VODKA:** основная папка `VODKA\` (рядом с `vodka.exe`)
+   - **Другие раннеры:** папка раннера с `vise.ini` (обычно `<папка_раннера>\` или `<папка_раннера>\bin\`)
+3. Скачайте актуальный `WainkScanner-v1.0.0.zip` со страницы [Releases](https://github.com/Says24/WainkScanner/releases) и распакуйте его прямо в эту папку, сохраняя структуру `plugins/` и `scripts/`:
 
 ```text
-<раннер>/bin/
+VODKA/   # (или папка с VISE вашего раннера)
 ├── plugins/
 │   └── WainkScanner.asi
 └── scripts/
@@ -40,7 +40,7 @@
 
 ## Удаление
 
-Удалите из папки `<раннер>/bin/`:
+Удалите из папки с VISE (например, `VODKA/`):
 - `plugins/WainkScanner.asi`
 - `scripts/waink_scanner.luau`
 - `scripts/lib/ws_*.luau`
@@ -71,7 +71,7 @@ cmake --build build --config Release
 
 ## Решение проблем
 
-- Если мод не загрузился, проверьте версию VISE (`0.9.7+`) и наличие строки `[WAiNK Scanner] hooks active: waink=5/5 panel=2/2 lists=5/5` в файле `vise.log` внутри `<раннер>/bin/`.
+- Если мод не загрузился, проверьте версию VISE (`0.9.7+`) и наличие строки `[WAiNK Scanner] hooks active: waink=5/5 panel=2/2 lists=5/5` в файле `vise.log` внутри папки с VISE (например, `VODKA/`).
 - Для отчёта об ошибке включите **«Подробные логи в vise.log»** в меню мода (`F4` -> WAiNK Scanner), воспроизведите проблему и приложите `vise.log` с указанием версии VISE и раннера.
 
 ## Лицензия и отказ от ответственности

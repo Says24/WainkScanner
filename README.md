@@ -15,19 +15,19 @@ Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel i
 
 - **Grand Theft Auto VI** — Scarlett build `1.0.2.1` (Offline Story Mode)
 - **VISE (VI Script Extender)** — `v0.9.7` or newer ([letilav0/VISE](https://github.com/letilav0/VISE))
-- Any Windows PC runner with VISE installed (`larp-more-better`, `VODKA`, `LarpCity`, `AmericasLauncher`, etc.)
+- Any Windows PC runner with VISE installed (`VODKA`, `LarpCity`, `AmericasLauncher`, `larp-more-better`, etc.)
 - **Microsoft Visual C++ Redistributable 2022 (x64)**
 
 ## Installation
 
 1. Back up your save files.
-2. Make sure **VISE `0.9.7+`** is installed in your runner's `bin` folder (the directory containing `vise.ini`, `plugins/`, and `scripts/`):
-   - **larp-more-better (LMB):** `%LOCALAPPDATA%\larp-more-better\bin`
-   - **Other runners:** `<runner>\bin`
-3. Download the latest `WainkScanner-v1.0.0.zip` from the [Releases](https://github.com/Says24/WainkScanner/releases) page and extract it directly into that `bin` folder, preserving the `plugins/` and `scripts/` structure:
+2. Make sure **VISE `0.9.7+`** is installed in your runner's VISE folder (the directory containing `vise.ini`, `plugins/`, and `scripts/`):
+   - **VODKA:** main `VODKA\` folder (next to `vodka.exe`)
+   - **Other runners:** the runner folder containing `vise.ini` (typically `<runner>\` or `<runner>\bin\`)
+3. Download the latest `WainkScanner-v1.0.0.zip` from the [Releases](https://github.com/Says24/WainkScanner/releases) page and extract it directly into that folder, preserving the `plugins/` and `scripts/` structure:
 
 ```text
-<runner>/bin/
+VODKA/   # (or your runner's VISE folder)
 ├── plugins/
 │   └── WainkScanner.asi
 └── scripts/
@@ -40,7 +40,7 @@ Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel i
 
 ## Uninstall
 
-Delete the following files from `<runner>/bin/`:
+Delete the following files from your runner's VISE folder (e.g. `VODKA/`):
 - `plugins/WainkScanner.asi`
 - `scripts/waink_scanner.luau`
 - `scripts/lib/ws_*.luau`
@@ -80,7 +80,7 @@ vise-mod-test.exe scripts --tests tests --natives path\to\natives.1.0.2.1.json
 
 ## Troubleshooting
 
-- If the mod does not load, verify your VISE version (`0.9.7+`) and check `vise.log` in `<runner>/bin/` for `[WAiNK Scanner] hooks active: waink=5/5 panel=2/2 lists=5/5`.
+- If the mod does not load, verify your VISE version (`0.9.7+`) and check `vise.log` in your runner's VISE folder (e.g. `VODKA/`) for `[WAiNK Scanner] hooks active: waink=5/5 panel=2/2 lists=5/5`.
 - For bug reports, enable **Verbose diagnostic logs** in the in-game menu (`F4` -> WAiNK Scanner), reproduce the issue, and attach `vise.log` along with your runner name and VISE version.
 
 ## License & Disclaimer
