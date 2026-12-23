@@ -13,9 +13,9 @@
 
 ## Требования
 
-- **Grand Theft Auto VI** — сборка Scarlett `1.0.2.1` (только одиночный офлайн-режим)
+- **Grand Theft Auto VI** — сборка `1.0.2.1` (только одиночный офлайн-режим)
 - **VISE (VI Script Extender)** — `v0.9.7` или новее ([letilav0/VISE](https://github.com/letilav0/VISE))
-- Любой ПК-раннер с установленным VISE (`VODKA`, `LarpCity`, `AmericasLauncher`, `larp-more-better` и др.)
+- `VODKA` или любой другой раннер с установленным VISE
 - **Microsoft Visual C++ Redistributable 2022 (x64)**
 
 ## Установка
