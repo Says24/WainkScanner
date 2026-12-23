@@ -1,3 +1,5 @@
+![WAiNK Scanner](docs/images/banner.jpg)
+
 # WAiNK Scanner
 
 [Русская версия](README.ru.md)
