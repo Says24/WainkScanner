@@ -1,6 +1,6 @@
 ![WAiNK Scanner](docs/images/banner.jpg)
 
-# WAiNK Scanner
+# WAiNK Scanner & Scooter Bros Stats
 
 [Русская версия](README.ru.md)
 
