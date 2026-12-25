@@ -105,3 +105,5 @@ vise-mod-test.exe scripts --tests tests --natives path\to\natives.1.0.2.1.json
 Released under the [MIT License](LICENSE).
 
 This is an independent, unofficial modification for offline single-player use. It contains no game assets or copyrighted material and is not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.
+
+LibertyCity.net - https://libertycity.net/user/Says24/
