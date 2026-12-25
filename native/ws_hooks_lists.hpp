@@ -1,5 +1,6 @@
 #pragma once
 #include "ws_hooks_panel.hpp"
+#include "ws_hooks_scooter.hpp"
 #include "ws_state.hpp"
 
 namespace ws::hooks_lists {
@@ -61,12 +62,15 @@ inline void emitScreen(const char* screen, bool open, std::uint64_t ptr) {
     g_state.diagLog(msg);
 }
 
+inline std::atomic<std::uint64_t> g_shopMenuTi{0};
+
 inline void onDbRegister(std::uint32_t hash, const std::uint64_t* ptrRef) {
     reinterpret_cast<FnDbRegister>(slots[0].original)(hash, ptrRef);
     std::uint64_t ptr = 0;
     if (ptrRef && readable(reinterpret_cast<std::uintptr_t>(ptrRef), &ptr, sizeof(ptr))) {
         // ptr loaded safely
     }
+    hooks_scooter::onDbRegister(hash, ptr);
 
     if (hash == GameHash::kUiCameraApp) {
         g_state.cameraAppPtr.store(ptr, std::memory_order_relaxed);
@@ -76,6 +80,10 @@ inline void onDbRegister(std::uint32_t hash, const std::uint64_t* ptrRef) {
                       static_cast<unsigned long long>(ptr));
         g_state.diagLog(msg);
     } else if (hash == GameHash::kShopControllerMenu) {
+        std::uint64_t shopTi = 0;
+        if (isCanonicalAddr(ptr, 8) && readVal(ptr, shopTi) && shopTi != 0) {
+            g_shopMenuTi.store(shopTi, std::memory_order_relaxed);
+        }
         g_state.shopMenuOpen.store(true, std::memory_order_relaxed);
         g_state.inStorageTab.store(false, std::memory_order_relaxed);
         g_state.shopCurVehItem.store(0, std::memory_order_relaxed);
@@ -102,11 +110,17 @@ inline void onDbRegister(std::uint32_t hash, const std::uint64_t* ptrRef) {
 inline void onDbUnregister(const std::uint64_t* ptrRef) {
     std::uint64_t ptr = 0;
     if (ptrRef && readable(reinterpret_cast<std::uintptr_t>(ptrRef), &ptr, sizeof(ptr)) && ptr != 0) {
+        hooks_scooter::onDbUnregister(ptr);
+        std::uint64_t ptrTi = 0;
+        if (isCanonicalAddr(ptr, 8)) readVal(ptr, ptrTi);
+        const std::uint64_t shopTi = g_shopMenuTi.load(std::memory_order_relaxed);
+        const bool isShop = (ptr == g_state.shopMenuPtr.load(std::memory_order_relaxed)) ||
+                            (g_state.shopMenuOpen.load(std::memory_order_relaxed) && shopTi != 0 && ptrTi == shopTi);
         if (ptr == g_state.cameraAppPtr.load(std::memory_order_relaxed)) {
             g_state.cameraAppOpen.store(false, std::memory_order_relaxed);
             g_state.cameraAppPtr.store(0, std::memory_order_relaxed);
             emitScreen("camera", false, 0);
-        } else if (ptr == g_state.shopMenuPtr.load(std::memory_order_relaxed)) {
+        } else if (isShop) {
             g_state.shopMenuOpen.store(false, std::memory_order_relaxed);
             g_state.inStorageTab.store(false, std::memory_order_relaxed);
             g_state.shopMenuPtr.store(0, std::memory_order_relaxed);
@@ -366,6 +380,8 @@ inline unsigned start(const vise_host_api_v1* api, std::uint64_t) {
             vise::Host(api).log(VISE_LOG_WARN, msg);
         }
     }
+    hooks_scooter::g_fnDbRegister.store(slots[0].original, std::memory_order_release);
+    hooks_scooter::g_fnDbUnregister.store(slots[1].original, std::memory_order_release);
     return mask;
 }
 

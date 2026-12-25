@@ -1,4 +1,5 @@
 #pragma once
+#include "ws_hooks_scooter.hpp"
 #include "ws_state.hpp"
 #include <cmath>
 #include <cstdlib>
@@ -136,6 +137,9 @@ inline thread_local std::uint64_t t_lastC7Loc = 0;
 inline thread_local std::int32_t  t_lastC7Val = 0;
 inline thread_local std::uint64_t t_lastCondLoc = 0;
 inline thread_local std::uint32_t t_lastCondHash = 0;
+inline thread_local std::uint64_t t_lastTypeLoc = 0;
+inline thread_local std::uint32_t t_lastTypeHash = 0;
+inline bool isVehicleClassTag(std::uint32_t tag);
 
 // Live state captured during shared::func_044960 (same thread, sequential calls).
 struct RacingCapture {
@@ -176,6 +180,11 @@ struct StorageCapEntry {
     std::int32_t  capacity = 0;
 };
 
+struct TypeTagEntry {
+    std::uint64_t modelHash64 = 0;
+    std::uint32_t typeHash = 0;
+};
+
 struct PendingOffroadInject {
     bool pending = false;
     std::uint64_t rcAddr = 0;
@@ -192,8 +201,86 @@ struct LiveBarTracker {
     PendingOffroadInject offroadInject{};
     std::array<StorageCapEntry, 64> storageCaps{};
     std::size_t storageCapNext = 0;
+    std::array<TypeTagEntry, 64> typeTags{};
+    std::size_t typeTagNext = 0;
 };
 inline LiveBarTracker g_tracker{};
+
+inline void cacheTypeTag(std::uint64_t modelHash64, std::uint32_t typeHash) {
+    if (modelHash64 == 0 || typeHash == 0 || !isVehicleClassTag(typeHash)) return;
+    AcquireSRWLockExclusive(&g_tracker.lock);
+    for (auto& e : g_tracker.typeTags) {
+        if (e.modelHash64 == modelHash64) {
+            e.typeHash = typeHash;
+            ReleaseSRWLockExclusive(&g_tracker.lock);
+            return;
+        }
+    }
+    auto& slot = g_tracker.typeTags[g_tracker.typeTagNext % g_tracker.typeTags.size()];
+    slot.modelHash64 = modelHash64;
+    slot.typeHash = typeHash;
+    ++g_tracker.typeTagNext;
+    ReleaseSRWLockExclusive(&g_tracker.lock);
+}
+
+inline std::uint32_t lookupTypeTag(std::uint64_t modelHash64) {
+    if (modelHash64 == 0) return 0;
+    AcquireSRWLockShared(&g_tracker.lock);
+    std::uint32_t res = 0;
+    for (const auto& e : g_tracker.typeTags) {
+        if (e.modelHash64 == modelHash64) {
+            res = e.typeHash;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_tracker.lock);
+    return res;
+}
+
+// Read the genuine vehicle class tag (SUV / Pickup / Muscle / Lowrider / etc.) directly from a live
+// vehicle entity's 160-bit tag bitset ([vehExt + 0x680] -> 0x032EBDC0), matching VEHICLE::_GET_ALL_VEHICLE_TAGS.
+inline std::uint32_t queryEntityTypeTag(const HandleBytes& vehHandle) {
+    if (handleZero(vehHandle)) return 0;
+    const std::uint64_t imgBase = ws::hooks_scooter::g_imageBase.load(std::memory_order_acquire);
+    if (imgBase == 0) return 0;
+
+    using FnResolveEntity = std::uint64_t (*)(const HandleBytes*);
+    using FnGetVehExt     = std::uint64_t (*)(std::uint32_t);
+    using FnExtractTags   = void (*)(std::uint64_t bitsetAddr, void* outVec);
+    using FnFreeTags      = void (*)(std::uint64_t ptr);
+
+    const std::uint64_t ent = reinterpret_cast<FnResolveEntity>(imgBase + 0x00D35050ULL)(&vehHandle);
+    if (!isCanonicalAddr(ent, 0xA0)) return 0;
+    std::uint32_t extIdx = 0;
+    if (!readVal(ent + 0x9CULL, extIdx) || extIdx == 0) return 0;
+    const std::uint64_t vehExt = reinterpret_cast<FnGetVehExt>(imgBase + 0x04DB6340ULL)(extIdx);
+    if (!isCanonicalAddr(vehExt, 0x698)) return 0;
+
+    struct alignas(16) TagVec {
+        std::uint32_t cap = 0;
+        std::uint32_t count = 0;
+        std::uint64_t ptr = 0;
+    };
+    TagVec vec{};
+    reinterpret_cast<FnExtractTags>(imgBase + 0x032EBDC0ULL)(vehExt + 0x680ULL, &vec);
+
+    std::uint32_t matched = 0;
+    if (vec.ptr != 0 && vec.count > 0 && vec.count <= 160 &&
+        isCanonicalAddr(vec.ptr, static_cast<std::size_t>(vec.count) * 4)) {
+        for (std::uint32_t i = 0; i < vec.count; ++i) {
+            std::uint32_t tag = 0;
+            if (!readVal(vec.ptr + static_cast<std::uint64_t>(i) * 4ULL, tag)) break;
+            if (isVehicleClassTag(tag)) {
+                matched = tag;
+                break;
+            }
+        }
+    }
+    if (vec.ptr != 0) {
+        reinterpret_cast<FnFreeTags>(imgBase + 0x04D9C130ULL)(vec.ptr);
+    }
+    return matched;
+}
 
 inline void cacheStorageCap(std::uint64_t modelHash64, std::int32_t cap) {
     if (modelHash64 == 0 || cap <= 0 || cap > 99) return;
@@ -315,6 +402,19 @@ inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t cont
 
     const ULONGLONG now = GetTickCount64();
 
+    // Capture boxed int32 typeInfo (type_8000000B) from ANY localized text call with an int arg
+    // so createNativeIntLocText() works immediately at boot (before any WAiNK scan).
+    if (g_boxedIntTypeInfo.load(std::memory_order_relaxed) == 0 && argsArr != 0) {
+        std::uint64_t va = 0;
+        std::int32_t v = 0;
+        if (findBoxedInt32Addr(argsArr, va, v) && va >= 0x10008ULL) {
+            std::uint64_t ti = 0;
+            if (readVal(va - 0x08ULL, ti) && isCanonicalAddr(ti, 0x20)) {
+                g_boxedIntTypeInfo.store(ti, std::memory_order_release);
+            }
+        }
+    }
+
     if (labelHash == GameHash::kLabelRacingClass) {
         t_rc = {};
         t_rc.phase = 1;
@@ -435,6 +535,15 @@ inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t cont
         return ret;
     }
 
+    if (isVehicleClassTag(labelHash)) {
+        const std::uint64_t ret = orig(outLoc, context, labelHash, argsArr);
+        if (*outLoc != 0) {
+            t_lastTypeLoc = *outLoc;
+            t_lastTypeHash = labelHash;
+        }
+        return ret;
+    }
+
     return orig(outLoc, context, labelHash, argsArr);
 }
 
@@ -510,6 +619,7 @@ inline void onNotifyFieldChanged(std::uint64_t fieldAddr) {
     }
 
     if ((fieldAddr % 4ULL) != 0) return;
+    hooks_scooter::onFieldChangedScooter(fieldAddr);
 
     // Track real UiCameraApp viewfinder visibility via UiCameraApp->f_30 (gamemodes L119897)
     const std::uint64_t camPtr = g_state.cameraAppPtr.load(std::memory_order_relaxed);
@@ -568,11 +678,47 @@ inline void onNotifyFieldChanged(std::uint64_t fieldAddr) {
                         g_state.pushEvent("ws:panel:storage_cap", ev);
                     }
                 }
+            } else if (rowLbl == 0x8009F4BAu && rowVal == t_lastTypeLoc && t_lastTypeHash != 0) {
+                if (inShopNow) {
+                    const BaselineState b = g_state.getBaseline();
+                    if (b.baselineModel != 0) {
+                        cacheTypeTag(b.baselineModel, t_lastTypeHash);
+                        char ev[128]{};
+                        std::snprintf(ev, sizeof(ev), R"({"src":"shop","typeHash":%u,"modelHex":"%016llX"})",
+                                      t_lastTypeHash, static_cast<unsigned long long>(b.baselineModel));
+                        g_state.pushEvent("ws:panel:type_tag", ev);
+                    }
+                } else {
+                    HandleBytes focus{};
+                    ULONGLONG fTick = 0;
+                    AcquireSRWLockShared(&g_state.lock);
+                    focus = g_state.lastFocusVeh;
+                    fTick = g_state.lastFocusTick;
+                    ReleaseSRWLockShared(&g_state.lock);
+                    if (!handleZero(focus) && GetTickCount64() <= fTick + 5000ULL) {
+                        char fhex[33]{};
+                        formatHexBytes16(focus, fhex);
+                        char ev[128]{};
+                        std::snprintf(ev, sizeof(ev), R"({"src":"waink","typeHash":%u,"focusHex":"%s"})",
+                                      t_lastTypeHash, fhex);
+                        g_state.pushEvent("ws:panel:type_tag", ev);
+                    }
+                }
             } else if (inShopNow && rowLbl == 0x74B4D565u && rowVal == t_lastCondLoc && t_lastCondHash != 0) {
                 AcquireSRWLockExclusive(&g_tracker.lock);
                 g_tracker.shop.origCondHash = t_lastCondHash;
                 ReleaseSRWLockExclusive(&g_tracker.lock);
             }
+        }
+    }
+
+    // Also capture Page 2 DetailRow typeInfo (type_139BF5C754FA8099) during WAiNK / Pay 'n' Spray
+    if (fieldAddr >= 0x10020ULL) {
+        const std::uint64_t rowAddr = fieldAddr - 0x20ULL;
+        std::uint32_t lbl = 0;
+        if (readVal(rowAddr + 0x08ULL, lbl) &&
+            (lbl == 0x8009F4BAu || lbl == 0xE4C7375Au || lbl == 0x8FD61782u || lbl == 0xD514BF5Eu)) {
+            hooks_scooter::onDetailRowSeen(rowAddr);
         }
     }
 
@@ -591,6 +737,7 @@ inline void onNotifyFieldChanged(std::uint64_t fieldAddr) {
 
                 const bool inShop = g_state.shopMenuOpen.load(std::memory_order_relaxed);
                 const bool inStorage = g_state.inStorageTab.load(std::memory_order_relaxed);
+                hooks_scooter::onBarTypeSeen(barAddr, 0ULL);
 
                 AcquireSRWLockExclusive(&g_tracker.lock);
                 g_tracker.barAddrs[static_cast<std::size_t>(idx)] = barAddr;
@@ -644,6 +791,7 @@ inline void onNotifyFieldChanged(std::uint64_t fieldAddr) {
             }
             AcquireSRWLockExclusive(&g_tracker.lock);
             g_tracker.lastRcAddr = candRc;
+            const std::uint64_t bar0Snap = g_tracker.barAddrs[0];
             if (g_state.shopMenuOpen.load(std::memory_order_relaxed) && !g_tracker.shop.overwritten) {
                 g_tracker.shop.rcAddr = candRc;
                 if (verifiedPanel != 0) {
@@ -652,6 +800,10 @@ inline void onNotifyFieldChanged(std::uint64_t fieldAddr) {
                 }
             }
             ReleaseSRWLockExclusive(&g_tracker.lock);
+            hooks_scooter::onBarTypeSeen(bar0Snap, candRc);
+            if (verifiedPanel != 0) {
+                hooks_scooter::onLivePanelSeen(verifiedPanel);
+            }
         }
         return;
     }
@@ -788,8 +940,10 @@ inline int resolveLivePanelPointers(std::uint64_t panelAddr,
                         if (!readVal(elemAddr, entry)) continue;
                         if (tryBar(entry)) continue;
                         std::uint64_t barPtr = 0;
-                        if (isCanonicalAddr(entry, 0x10) && readVal(entry + 0x08, barPtr)) {
-                            tryBar(barPtr);
+                        if (isCanonicalAddr(entry, 0x18) && readVal(entry + 0x08, barPtr)) {
+                            if (tryBar(barPtr)) {
+                                ws::hooks_scooter::onBarWrapperSeen(entry, barPtr, arrObj);
+                            }
                         }
                     } else {
                         // Inline struct element (Method_34(k)->f_8): check +0x00 and +0x08 pointers
@@ -820,31 +974,100 @@ inline bool isVehicleClassTag(std::uint32_t tag) {
     }
 }
 
+inline std::uint32_t mapShopTypeToLabel(std::int32_t shopType) {
+    constexpr std::uint32_t kDefaultNone = 0x2244E4C5u;
+    switch (shopType) {
+    case 6:  return 0x95637E36u;
+    case 4:  return 0xE52A8F2Cu;
+    case 0:  return 0x90CE7CDAu;
+    case 5:  return 0xE3F6138Bu;
+    case 3:  return 0x939905DDu;
+    case 10: return 0xFFCE56E8u;
+    case 2:  return 0x5E6E42E9u;
+    case 14: return 0xB36F4D29u;
+    case 13: return 0x1C64FE32u;
+    case 12: return 0xC69CEF01u;
+    default: return kDefaultNone;
+    }
+}
+
 inline std::uint32_t queryVehicleTypeTag(const vise_host_api_v1* api, std::uint64_t modelHash64,
                                          bool& outIsMilitary) {
     outIsMilitary = false;
-    if (!api || !api->invoke_native || modelHash64 == 0) return 0x75D5D338u;
+    if (modelHash64 == 0) return 0x75D5D338u;
 
-    std::uint64_t outArr = 0;
-    vise_native_ctx_v1 ctx{};
-    ctx.size = sizeof(ctx);
-    ctx.arg_count = 2;
-    ctx.args[0] = modelHash64;
-    ctx.args[1] = reinterpret_cast<std::uint64_t>(&outArr);
+    // 0) Cached real entity class tag (from live player vehicle / WAiNK / Pay 'n' Spray / FleetCache)
+    if (const std::uint32_t cached = lookupTypeTag(modelHash64); cached != 0) {
+        return cached;
+    }
 
     std::uint32_t matched = 0;
-    if (api->invoke_native(api->ctx, NativeHash::kVehGetAllModelTags, &ctx) == VISE_OK &&
-        isCanonicalAddr(outArr, 0x30)) {
-        std::uint32_t len = 0;
-        std::uint32_t stride = 0;
-        if (readVal(outArr + 0x08ULL, len) && readVal(outArr + 0x10ULL, stride) &&
-            stride == 4u && len > 0u && len <= 128u) {
-            constexpr std::uint32_t kMilitaryHash = joaat32_ci("military");
-            for (std::uint32_t i = 0; i < len; ++i) {
-                std::uint32_t tag = 0;
-                if (!readVal(outArr + 0x28ULL + static_cast<std::uint64_t>(i) * 4ULL, tag)) break;
-                if (tag == kMilitaryHash) outIsMilitary = true;
-                if (matched == 0 && isVehicleClassTag(tag)) matched = tag;
+    constexpr std::uint32_t kMilitaryHash = joaat32_ci("military");
+
+    // 1) Direct read from engine Vehicle Model Catalog (0xA922F30 + 0xAB83EC0 -> 0x01EC9A0).
+    //    Bypasses RAGE VM array allocation so it works reliably for all unstreamed garage models!
+    const std::uint64_t imgBase = ws::hooks_scooter::g_imageBase.load(std::memory_order_acquire);
+    if (imgBase != 0) {
+        std::uint64_t catPtr = 0, poolBase = 0;
+        if (readVal(imgBase + 0x0A922F30ULL, catPtr) && isCanonicalAddr(catPtr, 0x24) &&
+            readVal(imgBase + 0x0AB83EC0ULL, poolBase) && isCanonicalAddr(poolBase, 0x10)) {
+            std::uint32_t count = 0;
+            std::uint64_t offsPtr = 0;
+            if (readVal(catPtr + 0x14ULL, count) && readVal(catPtr + 0x18ULL, offsPtr) &&
+                count > 0 && count <= 65536 && isCanonicalAddr(offsPtr, static_cast<std::size_t>(count) * 4)) {
+                for (std::uint32_t i = 0; i < count; ++i) {
+                    std::uint32_t off = 0;
+                    if (!readVal(offsPtr + static_cast<std::uint64_t>(i) * 4ULL, off) || off == 0) continue;
+                    const std::uint64_t entry = poolBase + off;
+                    std::uint64_t mHash = 0;
+                    std::uint8_t valid = 0;
+                    if (!readVal(entry + 0x20ULL, mHash) || mHash != modelHash64) continue;
+                    if (!readVal(entry + 0x19ULL, valid) || valid != 1u) break;
+                    std::uint64_t rec = 0;
+                    if (readVal(entry + 0x10ULL, rec) && isCanonicalAddr(rec, 8)) {
+                        using FnGetModelTags = std::uint64_t (*)(std::uint64_t);
+                        const auto tagList = reinterpret_cast<FnGetModelTags>(imgBase + 0x001EC9A0ULL)(rec);
+                        std::uint32_t tagCount = 0;
+                        std::uint64_t tagsPtr = 0;
+                        if (isCanonicalAddr(tagList, 0x10) &&
+                            readVal(tagList + 0x04ULL, tagCount) &&
+                            readVal(tagList + 0x08ULL, tagsPtr) &&
+                            tagCount > 0 && tagCount <= 128 &&
+                            isCanonicalAddr(tagsPtr, static_cast<std::size_t>(tagCount) * 4)) {
+                            for (std::uint32_t j = 0; j < tagCount; ++j) {
+                                std::uint32_t tag = 0;
+                                if (!readVal(tagsPtr + static_cast<std::uint64_t>(j) * 4ULL, tag)) break;
+                                if (tag == kMilitaryHash) outIsMilitary = true;
+                                if (matched == 0 && isVehicleClassTag(tag)) matched = tag;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2) Fallback via script native if direct catalog lookup yielded nothing
+    if (matched == 0 && api && api->invoke_native) {
+        std::uint64_t outArr = 0;
+        vise_native_ctx_v1 ctx{};
+        ctx.size = sizeof(ctx);
+        ctx.arg_count = 2;
+        ctx.args[0] = modelHash64;
+        ctx.args[1] = reinterpret_cast<std::uint64_t>(&outArr);
+        if (api->invoke_native(api->ctx, NativeHash::kVehGetAllModelTags, &ctx) == VISE_OK &&
+            isCanonicalAddr(outArr, 0x30)) {
+            std::uint32_t len = 0;
+            std::uint32_t stride = 0;
+            if (readVal(outArr + 0x08ULL, len) && readVal(outArr + 0x10ULL, stride) &&
+                stride == 4u && len > 0u && len <= 128u) {
+                for (std::uint32_t i = 0; i < len; ++i) {
+                    std::uint32_t tag = 0;
+                    if (!readVal(outArr + 0x28ULL + static_cast<std::uint64_t>(i) * 4ULL, tag)) break;
+                    if (tag == kMilitaryHash) outIsMilitary = true;
+                    if (matched == 0 && isVehicleClassTag(tag)) matched = tag;
+                }
             }
         }
     }
@@ -876,10 +1099,99 @@ inline std::uint32_t queryVehicleMarketSegmentLabel(const vise_host_api_v1* api,
     }
 }
 
+inline std::uint32_t queryVehicleShopLabelByModel(std::uint64_t modelHash64) {
+    constexpr std::uint32_t kDefaultNone = 0x2244E4C5u;
+    if (modelHash64 == 0) return kDefaultNone;
+    const std::uint64_t imgBase = ws::hooks_scooter::g_imageBase.load(std::memory_order_acquire);
+    if (imgBase == 0) return kDefaultNone;
+
+    std::uint64_t catPtr = 0, poolBase = 0;
+    if (!readVal(imgBase + 0x0A922F20ULL, catPtr) || !isCanonicalAddr(catPtr, 0x24) ||
+        !readVal(imgBase + 0x0AB83EC0ULL, poolBase) || !isCanonicalAddr(poolBase, 0x10)) {
+        return kDefaultNone;
+    }
+    std::uint32_t count = 0;
+    std::uint64_t offsPtr = 0;
+    if (!readVal(catPtr + 0x14ULL, count) || !readVal(catPtr + 0x18ULL, offsPtr) ||
+        count == 0 || count > 4096 || !isCanonicalAddr(offsPtr, static_cast<std::size_t>(count) * 4)) {
+        return kDefaultNone;
+    }
+
+    using FnGetModelFromItem = std::uint64_t (*)(std::uint32_t);
+    using FnGetShopBits      = std::uint64_t (*)(std::uint64_t);
+    const auto fnModel = reinterpret_cast<FnGetModelFromItem>(imgBase + 0x04AAAD00ULL);
+    const auto fnBits  = reinterpret_cast<FnGetShopBits>(imgBase + 0x02A60F90ULL);
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint32_t off = 0;
+        if (!readVal(offsPtr + static_cast<std::uint64_t>(i) * 4ULL, off) || off == 0) continue;
+        const std::uint64_t entry = poolBase + off;
+        std::uint8_t valid = 0;
+        std::uint32_t itemHash = 0;
+        if (!readVal(entry + 0x19ULL, valid) || valid != 1u) continue;
+        if (!readVal(entry + 0x20ULL, itemHash) || itemHash == 0) continue;
+        if (fnModel(itemHash) != modelHash64) continue;
+        std::uint64_t rec = 0;
+        if (!readVal(entry + 0x10ULL, rec) || !isCanonicalAddr(rec, 8)) continue;
+        const std::uint64_t bitsAddr = fnBits(rec);
+        if (!isCanonicalAddr(bitsAddr, 6)) continue;
+        std::uint8_t bits[6]{};
+        if (!readable(bitsAddr, bits, sizeof(bits))) continue;
+        for (std::int32_t b = 0; b < 0x2B; ++b) {
+            if (((bits[b >> 3] >> (b & 7)) & 1u) != 0u) {
+                const std::uint32_t lbl = mapShopTypeToLabel(b);
+                if (lbl != kDefaultNone) return lbl;
+            }
+        }
+        break;
+    }
+    return kDefaultNone;
+}
+
 inline std::uint32_t queryVehicleShopLabel(const vise_host_api_v1* api, std::uint32_t itemHash) {
     constexpr std::uint32_t kDefaultNone = 0x2244E4C5u;
-    if (!api || !api->invoke_native || itemHash == 0) return kDefaultNone;
+    if (itemHash == 0) return kDefaultNone;
 
+    // 1) Direct read from engine Vehicle Item Catalog (0xA922F20 + 0xAB83EC0 -> 0x2A60F90)
+    const std::uint64_t imgBase = ws::hooks_scooter::g_imageBase.load(std::memory_order_acquire);
+    if (imgBase != 0) {
+        std::uint64_t catPtr = 0, poolBase = 0;
+        if (readVal(imgBase + 0x0A922F20ULL, catPtr) && isCanonicalAddr(catPtr, 0x24) &&
+            readVal(imgBase + 0x0AB83EC0ULL, poolBase) && isCanonicalAddr(poolBase, 0x10)) {
+            std::uint32_t count = 0;
+            std::uint64_t offsPtr = 0;
+            if (readVal(catPtr + 0x14ULL, count) && readVal(catPtr + 0x18ULL, offsPtr) &&
+                count > 0 && count <= 4096 && isCanonicalAddr(offsPtr, static_cast<std::size_t>(count) * 4)) {
+                using FnGetShopBits = std::uint64_t (*)(std::uint64_t);
+                const auto fnBits = reinterpret_cast<FnGetShopBits>(imgBase + 0x02A60F90ULL);
+                for (std::uint32_t i = 0; i < count; ++i) {
+                    std::uint32_t off = 0;
+                    if (!readVal(offsPtr + static_cast<std::uint64_t>(i) * 4ULL, off) || off == 0) continue;
+                    const std::uint64_t entry = poolBase + off;
+                    std::uint32_t ih = 0;
+                    std::uint8_t valid = 0;
+                    if (!readVal(entry + 0x20ULL, ih) || ih != itemHash) continue;
+                    if (!readVal(entry + 0x19ULL, valid) || valid != 1u) break;
+                    std::uint64_t rec = 0;
+                    if (readVal(entry + 0x10ULL, rec) && isCanonicalAddr(rec, 8)) {
+                        const std::uint64_t bitsAddr = fnBits(rec);
+                        std::uint8_t bits[6]{};
+                        if (isCanonicalAddr(bitsAddr, 6) && readable(bitsAddr, bits, sizeof(bits))) {
+                            for (std::int32_t b = 0; b < 0x2B; ++b) {
+                                if (((bits[b >> 3] >> (b & 7)) & 1u) != 0u) {
+                                    const std::uint32_t lbl = mapShopTypeToLabel(b);
+                                    if (lbl != kDefaultNone) return lbl;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!api || !api->invoke_native) return kDefaultNone;
     std::uint64_t outArr = 0;
     vise_native_ctx_v1 ctx{};
     ctx.size = sizeof(ctx);
@@ -895,19 +1207,7 @@ inline std::uint32_t queryVehicleShopLabel(const vise_host_api_v1* api, std::uin
             stride == 4u && len > 0u && len <= 64u) {
             std::int32_t shopType = -1;
             if (readVal(outArr + 0x28ULL, shopType)) {
-                switch (shopType) {
-                case 6:  return 0x95637E36u;
-                case 4:  return 0xE52A8F2Cu;
-                case 0:  return 0x90CE7CDAu;
-                case 5:  return 0xE3F6138Bu;
-                case 3:  return 0x939905DDu;
-                case 10: return 0xFFCE56E8u;
-                case 2:  return 0x5E6E42E9u;
-                case 14: return 0xB36F4D29u;
-                case 13: return 0x1C64FE32u;
-                case 12: return 0xC69CEF01u;
-                default: return kDefaultNone;
-                }
+                return mapShopTypeToLabel(shopType);
             }
         }
     }
@@ -936,6 +1236,27 @@ inline void queryVehicleYearAndSeats(const vise_host_api_v1* api, std::uint64_t 
         sctx.return_count >= 1) {
         const auto s = static_cast<std::int32_t>(sctx.returns[0]);
         if (s > 0 && s <= 20) seats = s;
+    }
+
+    // Fallback: if streamed layout seat byte [layout+0x845] was 0, query seat layout meta directly (0x00BF810 -> 0x53051B0)!
+    if (seats <= 0) {
+        const std::uint64_t imgBase = ws::hooks_scooter::g_imageBase.load(std::memory_order_acquire);
+        if (imgBase != 0) {
+            using FnGetModelInfo = std::uint64_t (*)(std::uint64_t, std::uint32_t, std::uint32_t);
+            using FnGetSeatMeta  = std::uint64_t (*)(std::uint32_t);
+            const auto mi = reinterpret_cast<FnGetModelInfo>(imgBase + 0x000BF810ULL)(modelHash64, 0u, 0u);
+            std::uint8_t mtype = 0;
+            if (isCanonicalAddr(mi, 0x284) && readVal(mi + 0x99ULL, mtype) && (mtype & 7u) == 5u) {
+                std::uint32_t seatHash = 0;
+                if (readVal(mi + 0x280ULL, seatHash) && seatHash != 0) {
+                    const auto meta = reinterpret_cast<FnGetSeatMeta>(imgBase + 0x053051B0ULL)(seatHash);
+                    std::int32_t ms = 0;
+                    if (isCanonicalAddr(meta, 0x30) && readVal(meta + 0x2CULL, ms) && ms > 0 && ms <= 20) {
+                        seats = ms;
+                    }
+                }
+            }
+        }
     }
 }
 

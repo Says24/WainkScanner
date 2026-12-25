@@ -26,6 +26,7 @@ export type ResolvedStats = {
 
 local STORAGE_KEY = "ws_fleet_cache_v1"
 local STORAGE_CAPS_KEY = "ws_storage_caps_v1"
+local TYPE_TAGS_KEY = "ws_type_tags_v1"
 local MAX_ENTRIES = 48
 
 local M = {}
@@ -33,10 +34,12 @@ local M = {}
 local by_owned: { [string]: CachedVehicle } = {}
 local by_model: { [string]: CachedVehicle } = {}
 local storage_caps: { [string]: number } = {}
+local type_tags: { [string]: number } = {}
 local runtime_stock: { [string]: VehicleDb.VehicleStatsRecord } = {}
 local seq = 0
 local dirty = false
 local caps_dirty = false
+local tags_dirty = false
 
 local function valid_bars(bars: any): { number }?
     if type(bars) ~= "table" then
@@ -85,9 +88,11 @@ function M.load()
     by_owned = {}
     by_model = {}
     storage_caps = {}
+    type_tags = {}
     seq = 0
     dirty = false
     caps_dirty = false
+    tags_dirty = false
     if type(vise) ~= "table" or type(vise.storage) ~= "table" or type(vise.storage.get) ~= "function" then
         return
     end
@@ -132,10 +137,20 @@ function M.load()
             end
         end
     end
+
+    local ok_t, raw_t = pcall(vise.storage.get, TYPE_TAGS_KEY)
+    if ok_t and type(raw_t) == "table" then
+        for k, v in pairs(raw_t) do
+            local mhex = StatsMath.normalize_model_hex(k)
+            if mhex and type(v) == "number" and v > 0 then
+                type_tags[mhex] = math.floor(v + 0.5)
+            end
+        end
+    end
 end
 
 function M.save(): boolean
-    if not dirty and not caps_dirty then
+    if not dirty and not caps_dirty and not tags_dirty then
         return true
     end
     if type(vise) ~= "table" or type(vise.storage) ~= "table" or type(vise.storage.set) ~= "function" then
@@ -170,6 +185,14 @@ function M.save(): boolean
             all_ok = false
         end
     end
+    if tags_dirty then
+        local ok_t, res_t = pcall(vise.storage.set, TYPE_TAGS_KEY, type_tags)
+        if ok_t and res_t == true then
+            tags_dirty = false
+        else
+            all_ok = false
+        end
+    end
     return all_ok
 end
 
@@ -177,9 +200,11 @@ function M.clear()
     by_owned = {}
     by_model = {}
     storage_caps = {}
+    type_tags = {}
     seq = 0
     dirty = true
     caps_dirty = true
+    tags_dirty = true
     M.save()
 end
 
@@ -207,6 +232,29 @@ function M.get_storage_cap(model_hash: any): number
         return 0
     end
     return storage_caps[mhex] or 0
+end
+
+function M.record_type_tag(model_hash: any, tag_hash: number): boolean
+    local mhex = StatsMath.normalize_model_hex(model_hash)
+    if not mhex or type(tag_hash) ~= "number" or tag_hash ~= tag_hash or tag_hash <= 0 then
+        return false
+    end
+    local h = math.floor(tag_hash + 0.5)
+    if type_tags[mhex] == h then
+        return false
+    end
+    type_tags[mhex] = h
+    tags_dirty = true
+    M.save()
+    return true
+end
+
+function M.get_type_tag(model_hash: any): number
+    local mhex = StatsMath.normalize_model_hex(model_hash)
+    if not mhex then
+        return 0
+    end
+    return type_tags[mhex] or 0
 end
 
 function M.count(): number

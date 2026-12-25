@@ -4,7 +4,7 @@
 
 [Русская версия](README.ru.md)
 
-Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel for **VISE**. All features work through the game's built-in UI without custom overlays.
+Extends the native **WAiNK** vehicle scanner, **Pay 'n' Spray** stats panel, and the in-phone **Scooter Bros** vehicle delivery app for **VISE**. All features work through the game's built-in UI without custom overlays.
 
 ## Features
 
@@ -12,6 +12,7 @@ Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel f
 - **Comparison against your last active vehicle** (both stat bars and bottom ratings).
 - **Use WAiNK inside vehicles:** Unlocks the WAiNK app icon in the phone while seated and adds a quick `D-Pad Up + RB` trigger.
 - **Pay 'n' Spray "Stored Vehicles" tab:** Shows stats for the highlighted stored vehicle instead of only the car you drove in.
+- **Scooter Bros phone app:** Displays the native bottom-right stats panel and comparison against your last active vehicle while browsing your garage or ordering delivery (2 pages via `R3` / `C`: performance stats and vehicle specs - type, era, seats, storage, and specialist profile).
 
 ## Screenshots
 
@@ -22,6 +23,10 @@ Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel f
 | External vehicle targeting from inside a car | Pay 'n' Spray - Stored Vehicles stats panel |
 |---|---|
 | ![In-vehicle targeting prompt](docs/images/scan-targeting.jpg) | ![Pay 'n' Spray stored vehicles comparison](docs/images/pay-n-spray-stored.jpg) |
+
+| Scooter Bros - garage stats & comparison | Scooter Bros - vehicle specs page (`R3` / `C`) |
+|---|---|
+| ![Scooter Bros stats comparison](docs/images/scooter-bros-stats.jpg) | ![Scooter Bros vehicle specs](docs/images/scooter-bros-specs.jpg) |
 
 ## Requirements
 
@@ -36,7 +41,7 @@ Extends the native **WAiNK** vehicle scanner and **Pay 'n' Spray** stats panel f
 2. Make sure **VISE `0.9.7+`** is installed in your runner's VISE folder (the directory containing `vise.ini`, `plugins/`, and `scripts/`):
    - **VODKA:** main `VODKA\` folder (next to `vodka.exe`)
    - **Other runners:** the runner folder containing `vise.ini` (typically `<runner>\` or `<runner>\bin\`)
-3. Download the latest `WainkScanner-v1.0.0.zip` from the [Releases](https://github.com/Says24/WainkScanner/releases) page and extract it directly into that folder, preserving the `plugins/` and `scripts/` structure:
+3. Download the latest `WainkScanner-v1.1.0.zip` from the [Releases](https://github.com/Says24/WainkScanner/releases) page and extract it directly into that folder, preserving the `plugins/` and `scripts/` structure:
 
 ```text
 VODKA/   # (or your runner's VISE folder)
@@ -62,13 +67,13 @@ Delete the following files from your runner's VISE folder (e.g. `VODKA/`):
 | Input | Action |
 |---|---|
 | `D-Pad Up + RB` (in vehicle) | Open native WAiNK scanner (stays open while holding `D-Pad Up`; press `B` to exit) |
-| `R3` | Cycle 3 stat pages (Stats / Details / Collapsed) |
+| `R3` / `C` | Cycle stat pages (3 pages in WAiNK / Pay 'n' Spray; 2 pages in Scooter Bros) |
 | `F4` or `Insert` | Open VISE menu -> **WAiNK Scanner** (toggle features, trigger mode, scan range, RU/EN language, cache reset, debug log) |
 
 ## Notes & Known Limitations
 
 - **Body Condition in "Stored Vehicles":** Stored vehicles are not spawned in the world, so live body wear is shown as `-` instead of leaking your current vehicle's condition.
-- **Storage Capacity (Trunk) in "Stored Vehicles":** Cached per vehicle model the first time you open page 2 (`R3`) on that model in WAiNK or Pay 'n' Spray, then displayed automatically on future sessions. Before first inspection, it displays `-`.
+- **Vehicle Type & Storage Capacity (Scooter Bros / "Stored Vehicles"):** Detected immediately for your active vehicle; for other garage vehicles, the exact vehicle class type and trunk capacity are cached to disk automatically on first drive, WAiNK scan, or Pay 'n' Spray inspection.
 
 ## Building from Source
 

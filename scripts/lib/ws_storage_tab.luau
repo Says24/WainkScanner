@@ -27,9 +27,11 @@ local shop_nav_restore_timer: number = 0.0
 local shop_needs_apply = false
 local shop_needs_restore = false
 
--- Pending WAiNK trunk storage capacity sample (entity handle -> model resolved safely on script tick)
+-- Pending WAiNK trunk storage capacity & vehicle class type tag samples (entity handle -> model resolved safely on script tick)
 local pending_cap_focus_hex: string? = nil
 local pending_cap_val: number = 0
+local pending_type_focus_hex: string? = nil
+local pending_type_hash: number = 0
 
 -- Alternating text_set slot index (1 or 2) so UI bindings always detect value changes
 local text_slot = 1
@@ -224,6 +226,22 @@ function M.on_storage_cap_event(payload: any)
     end
 end
 
+function M.on_type_tag_event(payload: any)
+    if type(payload) ~= "table" or type(payload.typeHash) ~= "number" or payload.typeHash <= 0 then
+        return
+    end
+    local th = math.floor(payload.typeHash + 0.5)
+    local mhex = StatsMath.normalize_model_hex(payload.modelHex)
+    if mhex then
+        FleetCache.record_type_tag(mhex, th)
+        return
+    end
+    if type(payload.focusHex) == "string" and #payload.focusHex == 32 then
+        pending_type_focus_hex = string.upper(payload.focusHex)
+        pending_type_hash = th
+    end
+end
+
 function M.on_db_result(model_hex: string)
     if shop_storage_active and shop_focused_model == model_hex then
         shop_pending_model_hex = model_hex
@@ -252,6 +270,25 @@ function M.tick(cfg: ConfigMod.Config, dt: number?)
                 local mhex = if ok_m then StatsMath.normalize_model_hex(raw_m) else nil
                 if mhex then
                     FleetCache.record_storage_cap(mhex, cap)
+                end
+            end
+        end
+    end
+
+    if pending_type_focus_hex and pending_type_hash > 0 then
+        local fhex = pending_type_focus_hex
+        local th = pending_type_hash
+        pending_type_focus_hex = nil
+        pending_type_hash = 0
+        local fh = StatsMath.hex_to_handle(fhex)
+        if fh and vise.native.handle_valid(fh) then
+            local ok_ex, ex = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", fh)
+            local ok_iv, iv = pcall(vise.native.call, "ENTITY::IS_ENTITY_A_VEHICLE", "h->b", fh)
+            if ok_ex and ex and ok_iv and iv then
+                local ok_m, raw_m = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", fh)
+                local mhex = if ok_m then StatsMath.normalize_model_hex(raw_m) else nil
+                if mhex then
+                    FleetCache.record_type_tag(mhex, th)
                 end
             end
         end

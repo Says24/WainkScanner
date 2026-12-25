@@ -4,7 +4,7 @@
 local C = {}
 
 C.MOD_NAME = "WAiNK Scanner"
-C.VERSION = "1.0.0"
+C.VERSION = "1.1.0"
 
 -- Input control hashes (JOAAT32)
 C.INPUT_VEH_HANDBRAKE        = 0x65D24C98

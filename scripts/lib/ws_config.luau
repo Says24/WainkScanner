@@ -10,6 +10,7 @@ export type Config = {
     compare_racing_class: boolean,
     compare_stat_bars: boolean,
     storage_tab_switch: boolean,
+    show_idle_vehicle_meters: boolean,
     scan_range_m: number,
     lang: string,
     debug_log: boolean,
@@ -29,6 +30,7 @@ function M.defaults(): Config
         compare_racing_class = true,
         compare_stat_bars = true,
         storage_tab_switch = true,
+        show_idle_vehicle_meters = true,
         scan_range_m = 65,
         lang = "ru",
         debug_log = false,
@@ -72,6 +74,7 @@ function M.sanitize(raw: any): Config
         compare_racing_class = as_bool(raw.compare_racing_class, d.compare_racing_class),
         compare_stat_bars = as_bool(raw.compare_stat_bars, d.compare_stat_bars),
         storage_tab_switch = as_bool(raw.storage_tab_switch, d.storage_tab_switch),
+        show_idle_vehicle_meters = as_bool(raw.show_idle_vehicle_meters, d.show_idle_vehicle_meters),
         scan_range_m = clamp_range(raw.scan_range_m, d.scan_range_m),
         lang = lang,
         debug_log = as_bool(raw.debug_log, d.debug_log),
@@ -106,6 +109,7 @@ function M.to_core_payload(cfg: Config): { [string]: any }
         compareRacingClass = on and cfg.compare_racing_class,
         compareStatBars = on and cfg.compare_stat_bars,
         storageTabSwitch = on and cfg.storage_tab_switch,
+        showIdleVehicleMeters = on and cfg.show_idle_vehicle_meters,
         debugLog = cfg.debug_log,
     }
 end

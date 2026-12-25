@@ -41,6 +41,12 @@ struct Rvas1021 {
     static constexpr std::uint64_t kVehGetModelFromItem             = 0x04A86CA0ULL;
     static constexpr std::uint64_t kVehGetItemVariant               = 0x04A83D10ULL;
 
+    // Vehicle HUD meters (SP_Vehicle_Icons_Idle & engine-off readings)
+    static constexpr std::uint64_t kUiAnimIntDictGetAnim            = 0x0234E6E0ULL;
+    static constexpr std::uint64_t kVehHudUpdateEngine              = 0x003896E0ULL;
+    static constexpr std::uint64_t kVehHudUpdateBoost               = 0x00389C20ULL;
+    static constexpr std::uint64_t kVehHudUpdateFuel                = 0x00389DD0ULL;
+
     // Verified 8-byte prologues (build 1.0.2.1)
     static constexpr std::array<std::uint8_t, 8> kPrologueGetHasPlayerTaggedVehicle{
         0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10};
@@ -68,6 +74,15 @@ struct Rvas1021 {
         0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79};
     static constexpr std::array<std::uint8_t, 8> kPrologueVehGetItemVariant{
         0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79};
+
+    static constexpr std::array<std::uint8_t, 8> kPrologueUiAnimIntDictGetAnim{
+        0x56, 0xC7, 0x02, 0x00, 0x00, 0x00, 0x00, 0x48};
+    static constexpr std::array<std::uint8_t, 8> kPrologueVehHudUpdateEngine{
+        0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57};
+    static constexpr std::array<std::uint8_t, 8> kPrologueVehHudUpdateBoost{
+        0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48};
+    static constexpr std::array<std::uint8_t, 8> kPrologueVehHudUpdateFuel{
+        0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53};
 };
 
 // Verified 64-bit native hashes for invoke_native on script tick
@@ -100,6 +115,10 @@ struct GameHash {
     static constexpr std::uint32_t kStatOffroad         = 0x9701E5DCu;
     static constexpr std::uint32_t kStatStrength        = 0x11122C71u;
 
+    // Vehicle HUD idle indicator animation hashes (hud/controls/vehicle_name/vehicle_name)
+    static constexpr std::uint32_t kAnimVehLimitIdleInactive = 0x501212AAu;
+    static constexpr std::uint32_t kAnimVehLimitIdleActive   = 0xE162F7D9u;
+
     static constexpr int statIndex(std::uint32_t labelHash) {
         switch (labelHash) {
         case kStatSpeed:    return 0;
@@ -113,6 +132,8 @@ struct GameHash {
 };
 
 static_assert(GameHash::kShopControllerMenu == joaat32_ci("shop_controller_menu"));
+static_assert(GameHash::kAnimVehLimitIdleInactive == joaat32_ci("hud/animations/vehicle_limit_indicator_idle_inactive"));
+static_assert(GameHash::kAnimVehLimitIdleActive   == joaat32_ci("hud/animations/vehicle_limit_indicator_idle_active"));
 static_assert(GameHash::statIndex(GameHash::kStatSpeed) == 0);
 static_assert(GameHash::statIndex(GameHash::kStatStrength) == 4);
 static_assert(GameHash::statIndex(0u) == -1);

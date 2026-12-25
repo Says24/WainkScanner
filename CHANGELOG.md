@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.0] - 2026-12-25
+
+### Added
+- Native bottom-right vehicle stats panel in the in-phone **Scooter Bros** app (`My Vehicles` / garage list & delivery submenu) with 2-page flipping (`R3` / `C`), green/red comparison against your last active vehicle, tuned stats from Fleet Cache, automatic hiding on empty slots / Pause Menu / Photo Mode, and full support for language/save reloads.
+- Automatic vehicle class **Type** harvesting & persistent disk caching (from active vehicles, WAiNK scans, and Pay 'n' Spray) for both Scooter Bros and Pay 'n' Spray "Stored Vehicles".
+
+### Improved
+- Direct engine catalog lookups for vehicle seats, era/segment, and specialist shop profile.
+- GC-safe DataBinding tracking across RAGE VM reloads and language switches.
+
 ## [1.0.0] - 2026-12-23
 
 ### Added

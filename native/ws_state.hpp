@@ -164,12 +164,13 @@ inline bool jsonFloatArray5(std::string_view json, std::string_view key, std::ar
 }
 
 struct Config {
-    bool unlockWainkStats   = true;
-    bool allowInVehicle     = true;
-    bool compareRacingClass = true;
-    bool compareStatBars    = true;
-    bool storageTabSwitch   = true;
-    bool debugLog           = false;
+    bool unlockWainkStats       = true;
+    bool allowInVehicle         = true;
+    bool compareRacingClass     = true;
+    bool compareStatBars        = true;
+    bool storageTabSwitch       = true;
+    bool showIdleVehicleMeters  = true;
+    bool debugLog               = false;
 };
 
 struct BaselineState {
@@ -249,6 +250,8 @@ struct SharedState {
     std::atomic<bool> incarScanIntent{false};
     std::atomic<bool> shopMenuOpen{false};
     std::atomic<bool> inStorageTab{false};
+    std::atomic<bool> showIdleVehicleMeters{true};
+    std::atomic<std::uint32_t> hudMetersRefreshGen{1u};
     std::atomic<bool> debugLogEnabled{false};
     std::atomic<std::uint64_t> cameraAppPtr{0};
     std::atomic<std::uint64_t> shopMenuPtr{0};
@@ -351,6 +354,8 @@ struct SharedState {
         incarScanIntent.store(false, std::memory_order_relaxed);
         shopMenuOpen.store(false, std::memory_order_relaxed);
         inStorageTab.store(false, std::memory_order_relaxed);
+        showIdleVehicleMeters.store(true, std::memory_order_relaxed);
+        hudMetersRefreshGen.store(1u, std::memory_order_relaxed);
         debugLogEnabled.store(false, std::memory_order_relaxed);
         cameraAppPtr.store(0, std::memory_order_relaxed);
         shopMenuPtr.store(0, std::memory_order_relaxed);

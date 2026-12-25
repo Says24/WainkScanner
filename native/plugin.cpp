@@ -1,6 +1,8 @@
 #include <vise.hpp>
+#include "ws_hooks_hud.hpp"
 #include "ws_hooks_lists.hpp"
 #include "ws_hooks_panel.hpp"
+#include "ws_hooks_scooter.hpp"
 #include "ws_hooks_waink.hpp"
 #include "ws_rvas.hpp"
 #include "ws_state.hpp"
@@ -22,6 +24,7 @@ vise_handle_t g_sub_apply{};
 vise_handle_t g_sub_restore{};
 vise_handle_t g_sub_db{};
 vise_handle_t g_sub_probe{};
+vise_handle_t g_sub_scooter{};
 vise_handle_t g_sub_intent{};
 vise_handle_t g_sub_cam_sync{};
 vise_handle_t g_sub_shop_cur{};
@@ -35,6 +38,8 @@ bool g_has_natives = false;
 unsigned g_mask_waink = 0;
 unsigned g_mask_panel = 0;
 unsigned g_mask_lists = 0;
+unsigned g_mask_hud = 0;
+unsigned g_mask_scooter = 0;
 ws::PanelApplyCmd g_last_storage_cmd{};
 
 unsigned popcount32(unsigned v) {
@@ -45,12 +50,14 @@ unsigned popcount32(unsigned v) {
 
 void emit_core_ready() {
     if (!g_has_events || !g_host || !g_host.get()->emit_event) return;
-    char json[192]{};
-    const unsigned total = popcount32(g_mask_waink) + popcount32(g_mask_panel) + popcount32(g_mask_lists);
+    char json[256]{};
+    const unsigned total = popcount32(g_mask_waink) + popcount32(g_mask_panel) +
+                           popcount32(g_mask_lists) + popcount32(g_mask_hud) +
+                           popcount32(g_mask_scooter);
     std::snprintf(
         json, sizeof(json),
-        R"({"version":"1.0.0","hooks":%u,"wainkMask":%u,"panelMask":%u,"listsMask":%u,"natives":%s})",
-        total, g_mask_waink, g_mask_panel, g_mask_lists,
+        R"({"version":"1.1.0","hooks":%u,"hooksTotal":19,"wainkMask":%u,"panelMask":%u,"listsMask":%u,"hudMask":%u,"scooterMask":%u,"natives":%s})",
+        total, g_mask_waink, g_mask_panel, g_mask_lists, g_mask_hud, g_mask_scooter,
         g_has_natives ? "true" : "false");
     g_host.get()->emit_event(
         g_host.get()->ctx,
@@ -66,16 +73,24 @@ void VISE_CALL on_ping_event(void*, vise_str_view_t, vise_str_view_t) {
 
 void VISE_CALL on_config_event(void*, vise_str_view_t, vise_str_view_t payload) {
     const std::string_view sv(payload.data ? payload.data : "", payload.len);
+    bool metersChanged = false;
     AcquireSRWLockExclusive(&ws::g_state.lock);
     auto& c = ws::g_state.cfg;
-    c.unlockWainkStats   = ws::jsonBool(sv, "unlockWainkStats", c.unlockWainkStats);
-    c.allowInVehicle     = ws::jsonBool(sv, "allowInVehicle", c.allowInVehicle);
-    c.compareRacingClass = ws::jsonBool(sv, "compareRacingClass", c.compareRacingClass);
-    c.compareStatBars    = ws::jsonBool(sv, "compareStatBars", c.compareStatBars);
-    c.storageTabSwitch   = ws::jsonBool(sv, "storageTabSwitch", c.storageTabSwitch);
-    c.debugLog           = ws::jsonBool(sv, "debugLog", c.debugLog);
+    c.unlockWainkStats       = ws::jsonBool(sv, "unlockWainkStats", c.unlockWainkStats);
+    c.allowInVehicle         = ws::jsonBool(sv, "allowInVehicle", c.allowInVehicle);
+    c.compareRacingClass     = ws::jsonBool(sv, "compareRacingClass", c.compareRacingClass);
+    c.compareStatBars        = ws::jsonBool(sv, "compareStatBars", c.compareStatBars);
+    c.storageTabSwitch       = ws::jsonBool(sv, "storageTabSwitch", c.storageTabSwitch);
+    const bool nextMeters    = ws::jsonBool(sv, "showIdleVehicleMeters", c.showIdleVehicleMeters);
+    metersChanged            = (nextMeters != c.showIdleVehicleMeters);
+    c.showIdleVehicleMeters  = nextMeters;
+    c.debugLog               = ws::jsonBool(sv, "debugLog", c.debugLog);
+    ws::g_state.showIdleVehicleMeters.store(c.showIdleVehicleMeters, std::memory_order_relaxed);
     ws::g_state.debugLogEnabled.store(c.debugLog, std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&ws::g_state.lock);
+    if (metersChanged) {
+        ws::g_state.hudMetersRefreshGen.fetch_add(1u, std::memory_order_relaxed);
+    }
 }
 
 void VISE_CALL on_baseline_event(void*, vise_str_view_t, vise_str_view_t payload) {
@@ -102,6 +117,22 @@ void VISE_CALL on_baseline_event(void*, vise_str_view_t, vise_str_view_t payload
     if (!wasInVeh && nowInVeh) {
         if (ws::g_state.cameraAppOpen.exchange(false, std::memory_order_relaxed)) {
             ws::g_state.pushEvent("ws:ui:screen", R"({"screen":"camera","open":false,"ptr":"0x0"})");
+        }
+    }
+
+    // Automatically harvest the genuine vehicle class tag (SUV / Pickup / Muscle / Lowrider / etc.)
+    // from the player's live active/baseline vehicle entity and persist it to FleetCache!
+    if (next.baselineModel != 0 && ws::hooks_panel::lookupTypeTag(next.baselineModel) == 0) {
+        const ws::HandleBytes& hVeh = !ws::handleZero(next.currentVeh) ? next.currentVeh : next.baselineVeh;
+        if (!ws::handleZero(hVeh)) {
+            const std::uint32_t tHash = ws::hooks_panel::queryEntityTypeTag(hVeh);
+            if (tHash != 0) {
+                ws::hooks_panel::cacheTypeTag(next.baselineModel, tHash);
+                char ev[128]{};
+                std::snprintf(ev, sizeof(ev), R"({"src":"live","typeHash":%u,"modelHex":"%016llX"})",
+                              tHash, static_cast<unsigned long long>(next.baselineModel));
+                ws::g_state.pushEvent("ws:panel:type_tag", ev);
+            }
         }
     }
 }
@@ -191,6 +222,11 @@ void VISE_CALL on_db_query_event(void*, vise_str_view_t, vise_str_view_t payload
     ReleaseSRWLockExclusive(&ws::g_state.lock);
 }
 
+void VISE_CALL on_scooter_apply_event(void*, vise_str_view_t, vise_str_view_t payload) {
+    const std::string_view sv(payload.data ? payload.data : "", payload.len);
+    ws::hooks_scooter::onApplyFromLuau(sv);
+}
+
 void VISE_CALL on_incar_probe_event(void*, vise_str_view_t, vise_str_view_t payload) {
     const std::string_view sv(payload.data ? payload.data : "", payload.len);
     ws::InCarProbeCmd cmd{};
@@ -251,14 +287,17 @@ void VISE_CALL on_tick(void*, double /*dt_seconds*/) {
                 g_host.log(VISE_LOG_INFO, img_buf);
 
                 if (is_1021 && g_has_hooks) {
-                    g_mask_waink = ws::hooks_waink::start(g_host.get());
-                    g_mask_panel = ws::hooks_panel::start(g_host.get(), img.base_address);
-                    g_mask_lists = ws::hooks_lists::start(g_host.get(), img.base_address);
-                    char hbuf[160]{};
+                    g_mask_waink   = ws::hooks_waink::start(g_host.get());
+                    g_mask_panel   = ws::hooks_panel::start(g_host.get(), img.base_address);
+                    g_mask_lists   = ws::hooks_lists::start(g_host.get(), img.base_address);
+                    g_mask_hud     = ws::hooks_hud::start(g_host.get());
+                    g_mask_scooter = ws::hooks_scooter::start(g_host.get(), img.base_address);
+                    char hbuf[224]{};
                     std::snprintf(
                         hbuf, sizeof(hbuf),
-                        "[WAiNK Scanner] hooks active: waink=%u/5 panel=%u/2 lists=%u/5",
-                        popcount32(g_mask_waink), popcount32(g_mask_panel), popcount32(g_mask_lists));
+                        "[WAiNK Scanner] hooks active: waink=%u/5 panel=%u/2 lists=%u/5 hud=%u/4 scooter=%u/3",
+                        popcount32(g_mask_waink), popcount32(g_mask_panel),
+                        popcount32(g_mask_lists), popcount32(g_mask_hud), popcount32(g_mask_scooter));
                     g_host.log(VISE_LOG_INFO, hbuf);
                 }
             }
@@ -303,6 +342,7 @@ void VISE_CALL on_tick(void*, double /*dt_seconds*/) {
         ws::hooks_panel::flushPendingOffroad();
         ws::hooks_waink::processInCarProbe(g_host);
         ws::hooks_lists::processDbQuery(g_host.get());
+        ws::hooks_scooter::processScooterPanel(g_host.get());
     }
     ws::hooks_lists::flushShopFocusTimeout();
     if (g_has_events) {
@@ -335,7 +375,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (!api.has_capability("script_tick") || !host->unregister_tick)
         return VISE_ERR_NOT_SUPPORTED;
 
-    const auto meta = vise::fill_info(info, "WAiNK Scanner", "1.0.0", "WAiNK Scanner");
+    const auto meta = vise::fill_info(info, "WAiNK Scanner", "1.1.0", "WAiNK Scanner");
     if (meta != VISE_OK)
         return meta;
 
@@ -357,11 +397,13 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         sub(host, "ws:incar:intent",      on_incar_intent_event, g_sub_intent);
         sub(host, "ws:incar:cam_sync",    on_cam_sync_event,     g_sub_cam_sync);
         sub(host, "ws:shop:cur_item",     on_shop_cur_item_event, g_sub_shop_cur);
+        sub(host, "ws:scooter:apply",     on_scooter_apply_event, g_sub_scooter);
     }
 
     const auto tick_st = api.register_tick(on_tick, nullptr, &g_tick);
     if (tick_st != VISE_OK) {
-        unsub(host, g_sub_shop_cur);
+        unsub(host, g_sub_scooter);
+    unsub(host, g_sub_shop_cur);
         unsub(host, g_sub_cam_sync);
         unsub(host, g_sub_intent);
         unsub(host, g_sub_probe);
@@ -378,7 +420,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     g_host = api;
     g_first_tick_done.store(false, std::memory_order_relaxed);
     g_resend_ready.store(false, std::memory_order_relaxed);
-    g_mask_waink = g_mask_panel = g_mask_lists = 0;
+    g_mask_waink = g_mask_panel = g_mask_lists = g_mask_hud = g_mask_scooter = 0;
     g_host.log(VISE_LOG_INFO, "[WAiNK Scanner] ready");
     return VISE_OK;
 }
@@ -387,10 +429,13 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     if (!g_host || g_host.get() != host)
         return;
 
+    ws::hooks_scooter::stop(host);
+    ws::hooks_hud::stop(host);
     ws::hooks_lists::stop(host);
     ws::hooks_panel::stop(host);
     ws::hooks_waink::stop(host);
 
+    unsub(host, g_sub_scooter);
     unsub(host, g_sub_shop_cur);
     unsub(host, g_sub_cam_sync);
     unsub(host, g_sub_intent);

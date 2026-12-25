@@ -22,6 +22,7 @@ Baseline.load()
 
 local core_ready = false
 local hooks_count = 0
+local hooks_total = 16
 local config_dirty = true
 local clear_cache_pending = false
 local ping_timer = 0.0
@@ -57,9 +58,12 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
         if type(payload) == "table" and type(payload.hooks) == "number" then
             hooks_count = math.floor(payload.hooks)
         end
+        if type(payload) == "table" and type(payload.hooksTotal) == "number" and payload.hooksTotal > 0 then
+            hooks_total = math.floor(payload.hooksTotal)
+        end
         config_dirty = true
         Baseline.invalidate_sync()
-        log_info(string.format("C++ core connected (hooks=%d/12)", hooks_count))
+        log_info(string.format("C++ core connected (hooks=%d/%d)", hooks_count, hooks_total))
     end)
 
     vise.events.on("ws:ui:screen", function(payload: any)
@@ -85,6 +89,10 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
         StorageTab.on_storage_cap_event(payload)
     end)
 
+    vise.events.on("ws:panel:type_tag", function(payload: any)
+        StorageTab.on_type_tag_event(payload)
+    end)
+
     vise.events.on("ws:panel:live_stats", function(payload: any)
         Baseline.on_live_panel_stats(payload)
     end)
@@ -104,6 +112,35 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
 
     vise.events.on("ws:incar:hit", function(payload: any)
         InCar.on_probe_hit(payload)
+    end)
+
+    vise.events.on("ws:ui:scooter_focus", function(payload: any)
+        if type(payload) ~= "table" then
+            return
+        end
+        local mhex = StatsMath.normalize_model_hex(payload.modelHex)
+        if not mhex then
+            return
+        end
+        local rec = FleetCache.resolve(mhex, nil, nil)
+        local cap = FleetCache.get_storage_cap(mhex)
+        local th = FleetCache.get_type_tag(mhex)
+        if rec then
+            pcall(vise.events.emit, "ws:scooter:apply", {
+                modelHex = mhex,
+                bars = rec.bars,
+                road = rec.road,
+                offroad = rec.offroad,
+                storageCap = cap,
+                typeHash = th,
+            })
+        elseif cap > 0 or th > 0 then
+            pcall(vise.events.emit, "ws:scooter:apply", {
+                modelHex = mhex,
+                storageCap = cap,
+                typeHash = th,
+            })
+        end
     end)
 end
 
@@ -176,6 +213,7 @@ if type(vise.ui) == "table" and type(vise.ui.on_menu) == "function" then
         local st: Overlay.StatusInfo = {
             core_ready = core_ready,
             hooks_count = hooks_count,
+            hooks_total = hooks_total,
             baseline_valid = b.valid,
             baseline_road = b.road,
             baseline_offroad = b.offroad,

@@ -9,6 +9,7 @@ T.test("returns expected default configuration", function()
     T.equal(d.compare_racing_class, true)
     T.equal(d.compare_stat_bars, true)
     T.equal(d.storage_tab_switch, true)
+    T.equal(d.show_idle_vehicle_meters, true)
     T.equal(d.lang, "ru")
 end)
 
@@ -29,6 +30,7 @@ T.test("sanitizes out-of-range values and disables core flags when mod is off", 
     T.equal(payload.compareRacingClass, false)
     T.equal(payload.compareStatBars, false)
     T.equal(payload.storageTabSwitch, false)
+    T.equal(payload.showIdleVehicleMeters, false)
 
     local low = ConfigMod.sanitize({ scan_range_m = 5, lang = "en" })
     T.equal(low.scan_range_m, 25)

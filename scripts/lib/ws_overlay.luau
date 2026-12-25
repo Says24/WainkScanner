@@ -15,6 +15,7 @@ export type MenuActions = {
 export type StatusInfo = {
     core_ready: boolean,
     hooks_count: number,
+    hooks_total: number,
     baseline_valid: boolean,
     baseline_road: number,
     baseline_offroad: number,
@@ -259,6 +260,9 @@ function M.draw_menu(cfg: ConfigMod.Config, status: StatusInfo, actions: MenuAct
         local st, c6 = vise.ui.checkbox(I18n.t(lang, "menu_storage"), cfg.storage_tab_switch)
         if c6 then cfg.storage_tab_switch = st; changed = true end
 
+        local hm, c7 = vise.ui.checkbox(I18n.t(lang, "menu_hud_meters"), cfg.show_idle_vehicle_meters)
+        if c7 then cfg.show_idle_vehicle_meters = hm; changed = true end
+
         local rng, c8 = vise.ui.slider_int(I18n.t(lang, "menu_range"), cfg.scan_range_m, 25, 150)
         if c8 then cfg.scan_range_m = rng; changed = true end
 
@@ -289,11 +293,12 @@ function M.draw_menu(cfg: ConfigMod.Config, status: StatusInfo, actions: MenuAct
         if c9 then cfg.debug_log = dbg; changed = true end
 
         vise.ui.separator()
-        vise.ui.text(string.format("%s: %s | %s: %d/12",
+        vise.ui.text(string.format("%s: %s | %s: %d/%d",
             I18n.t(lang, "menu_status_core"),
             if status.core_ready then "OK" else "...",
             I18n.t(lang, "menu_status_hooks"),
-            status.hooks_count))
+            status.hooks_count,
+            status.hooks_total))
 
         if status.baseline_valid then
             vise.ui.text(string.format("%s: %s %d / %s %d (%s)",
