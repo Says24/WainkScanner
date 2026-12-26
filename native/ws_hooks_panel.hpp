@@ -15,19 +15,25 @@ struct HookSlot {
     vise_handle_t handle{};
 };
 
-// Inner C++ engine function signatures (bypassing VISE-detoured script wrappers):
+// Inner C++ engine function signatures (bypassing VISE-detoured script wrappers and
+// ViceGarage's 0x01517F10 hook so both mods coexist cleanly under VISE):
 //   0x03758AE0: uint64_t(uint64_t* outLoc, int32_t context, uint32_t labelHash, uint64_t argsArr)
 //   0x01517F10: void(uint64_t fieldAddr)
-using FnHudCreateLocText   = std::uint64_t (*)(std::uint64_t*, std::int32_t, std::uint32_t, std::uint64_t);
-using FnNotifyFieldChanged = void (*)(std::uint64_t);
+//   0x01517F60: void(uint64_t mgr, uint64_t fieldAddr, const uint32_t* changeType, uint32_t mode)
+using FnHudCreateLocText       = std::uint64_t (*)(std::uint64_t*, std::int32_t, std::uint32_t, std::uint64_t);
+using FnNotifyFieldChanged     = void (*)(std::uint64_t);
+using FnNotifyFieldChangedCore = void (*)(std::uint64_t, std::uint64_t, const std::uint32_t*, std::uint32_t);
+
+inline std::atomic<std::uint64_t> g_panelImageBase{0};
 
 inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t context,
                                         std::uint32_t labelHash, std::uint64_t argsArr);
-inline void onNotifyFieldChanged(std::uint64_t fieldAddr);
+inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
+                                     const std::uint32_t* changeType, std::uint32_t mode);
 
 inline HookSlot slots[] = {
     {"HUD::_CREATE_LOCALIZED_TEXT (inner)", Rvas1021::kHudCreateLocalizedText, Rvas1021::kPrologueHudCreateLocalizedText, reinterpret_cast<void*>(onHudCreateLocText)},
-    {"UIEVENTS::_EVENTS_UI_NOTIFY_FIELD_CHANGED (inner)", Rvas1021::kUiEventsNotifyFieldChanged, Rvas1021::kPrologueUiEventsNotifyFieldChanged, reinterpret_cast<void*>(onNotifyFieldChanged)},
+    {"UIEVENTS::_EVENTS_UI_NOTIFY_FIELD_CHANGED (core)", Rvas1021::kUiEventsNotifyFieldChangedCore, Rvas1021::kPrologueUiEventsNotifyFieldChangedCore, reinterpret_cast<void*>(onNotifyFieldChangedCore)},
 };
 
 inline thread_local ULONGLONG t_lastCmpLog = 0;
@@ -199,9 +205,9 @@ struct LiveBarTracker {
     std::uint64_t lastRcAddr = 0;
     ShopPanelSnapshot shop{};
     PendingOffroadInject offroadInject{};
-    std::array<StorageCapEntry, 64> storageCaps{};
+    std::array<StorageCapEntry, 256> storageCaps{};
     std::size_t storageCapNext = 0;
-    std::array<TypeTagEntry, 64> typeTags{};
+    std::array<TypeTagEntry, 256> typeTags{};
     std::size_t typeTagNext = 0;
 };
 inline LiveBarTracker g_tracker{};
@@ -321,10 +327,11 @@ inline bool hasShopSnapshot() {
 }
 
 inline void notifyFieldDirect(std::uint64_t fieldAddr) {
-    if (!slots[1].original || !isValidUserAddr(fieldAddr, 1)) return;
+    const std::uint64_t imgBase = g_panelImageBase.load(std::memory_order_acquire);
+    if (imgBase == 0 || !isValidUserAddr(fieldAddr, 1)) return;
     const bool prev = t_inPanelHook;
     t_inPanelHook = true;
-    reinterpret_cast<FnNotifyFieldChanged>(slots[1].original)(fieldAddr);
+    reinterpret_cast<FnNotifyFieldChanged>(imgBase + Rvas1021::kUiEventsNotifyFieldChanged)(fieldAddr);
     t_inPanelHook = prev;
 }
 
@@ -547,15 +554,16 @@ inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t cont
     return orig(outLoc, context, labelHash, argsArr);
 }
 
-// Intercept inner UIEVENTS::_EVENTS_UI_NOTIFY_FIELD_CHANGED (0x01517F10) to:
+// Intercept core UIEVENTS::_EVENTS_UI_NOTIFY_FIELD_CHANGED callee (0x01517F60) to:
 //   (a) track & natively compare all 5 stat bars (type_7476FE65D0323C89),
 //   (b) track & inject Road/Off-Road comparison arrows/deltas into _labelRacingClass (p0.f_F0),
 //   (c) capture the Service/ModShop stat_info_panel baseline snapshot for the Storage tab (0x79EE712B),
 //   (d) emit live tuned vehicle stats to Luau for Fleet Cache & Baseline tracking.
-inline void onNotifyFieldChanged(std::uint64_t fieldAddr) {
-    const auto orig = reinterpret_cast<FnNotifyFieldChanged>(slots[1].original);
-    orig(fieldAddr);
-    if (t_inPanelHook) return;
+inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
+                                     const std::uint32_t* changeType, std::uint32_t mode) {
+    const auto orig = reinterpret_cast<FnNotifyFieldChangedCore>(slots[1].original);
+    orig(mgr, fieldAddr, changeType, mode);
+    if (t_inPanelHook || mode != 2u) return;
 
     if (!isValidUserAddr(fieldAddr, 1)) return;
     t_lastNotifyAddr = fieldAddr;
@@ -593,11 +601,37 @@ inline void onNotifyFieldChanged(std::uint64_t fieldAddr) {
             }
             return;
         }
-        // Tab switch off "На хранении" (shared::Method_12 L535128 notifies &shopMenuPtr->f_D8)
+        // Tab switch ("Услуги" <-> "На хранении"): shared::Method_12 notifies &shopMenuPtr->f_D8.
+        // Immediately restore bay vehicle and do NOT arm shopFocusArmTick so the tab's list-build
+        // loop cannot latch onto the first/last vehicle in the newly built list!
         const std::uint64_t smPtr = g_state.shopMenuPtr.load(std::memory_order_relaxed);
         if (smPtr != 0 && fieldAddr == smPtr + 0xD8ULL) {
-            g_state.shopFocusArmTick.store(GetTickCount64(), std::memory_order_relaxed);
+            g_state.shopFocusArmTick.store(0ULL, std::memory_order_relaxed);
+            if (g_state.inStorageTab.exchange(false, std::memory_order_relaxed)) {
+                g_state.shopReapplyTicks.store(0, std::memory_order_relaxed);
+                g_state.pushEvent("ws:ui:shop_focus", R"({"tabStorage":false,"focusIdx":-4,"itemHash":0,"modelHex":""})");
+            }
             return;
+        }
+        // Pay 'n' Spray: remap 3-dot page indicator (f_10=3, f_C=1/2) to clean 2-dot indicator (f_10=2, f_C=0/1)
+        // matching our auto-skip of the empty collapsed 3rd page (f_30 == 2).
+        const std::uint64_t spPtr = g_state.shopStatPanelPtr.load(std::memory_order_relaxed);
+        if (spPtr != 0 && (fieldAddr % 4ULL) == 0) {
+            if (fieldAddr == spPtr + 0x0CULL) {
+                std::int32_t fC = -1;
+                if (readVal(spPtr + 0x0CULL, fC) && (fC == 1 || fC == 2)) {
+                    writeVal<std::int32_t>(spPtr + 0x0CULL, fC - 1);
+                    writeVal<std::int32_t>(spPtr + 0x10ULL, 2);
+                    notifyFieldDirect(spPtr + 0x0CULL);
+                    notifyFieldDirect(spPtr + 0x10ULL);
+                }
+            } else if (fieldAddr == spPtr + 0x10ULL) {
+                std::int32_t f10 = 0;
+                if (readVal(spPtr + 0x10ULL, f10) && f10 == 3) {
+                    writeVal<std::int32_t>(spPtr + 0x10ULL, 2);
+                    notifyFieldDirect(spPtr + 0x10ULL);
+                }
+            }
         }
         // Detect empty personal/garage slot "Пусто" (shared::func_9AC870 L487016 writes 0x187B491C & notifies!)
         if (g_state.inStorageTab.load(std::memory_order_relaxed) && (fieldAddr % 4ULL) == 0) {
@@ -609,8 +643,7 @@ inline void onNotifyFieldChanged(std::uint64_t fieldAddr) {
                 return;
             }
             // Detect R3 page switch or header overwrite on stat_info_panel while a stored car is focused:
-            // re-apply the selected stored car on the next 2 ticks so all 3 pages stay consistent!
-            const std::uint64_t spPtr = g_state.shopStatPanelPtr.load(std::memory_order_relaxed);
+            // re-apply the selected stored car on the next 2 ticks so both pages stay consistent!
             if (spPtr != 0 &&
                 (fieldAddr == spPtr + 0x0CULL || fieldAddr == spPtr + 0x40ULL || fieldAddr == spPtr + 0x90ULL)) {
                 g_state.shopReapplyTicks.store(2, std::memory_order_relaxed);
@@ -1686,7 +1719,8 @@ inline void clearShopSnapshot() {
     ReleaseSRWLockExclusive(&g_tracker.lock);
 }
 
-inline unsigned start(const vise_host_api_v1* api, std::uint64_t) {
+inline unsigned start(const vise_host_api_v1* api, std::uint64_t imageBase) {
+    g_panelImageBase.store(imageBase, std::memory_order_release);
     unsigned mask = 0;
     for (std::size_t i = 0; i < std::size(slots); ++i) {
         auto& s = slots[i];

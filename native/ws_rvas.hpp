@@ -33,7 +33,8 @@ struct Rvas1021 {
     // VISE's own game-ui subsystem, so we hook their clean inner C++ engine functions directly.
     static constexpr std::uint64_t kDatabindingRegisterObj          = 0x059D4340ULL; // inner of 0x044CCEE0
     static constexpr std::uint64_t kDatabindingUnregisterObj        = 0x01A1B1C0ULL; // inner of 0x044CE460
-    static constexpr std::uint64_t kUiEventsNotifyFieldChanged      = 0x01517F10ULL; // inner of 0x044CC9A0
+    static constexpr std::uint64_t kUiEventsNotifyFieldChanged      = 0x01517F10ULL; // inner of 0x044CC9A0 (callable directly)
+    static constexpr std::uint64_t kUiEventsNotifyFieldChangedCore  = 0x01517F60ULL; // core callee of 0x01517F10 (avoids ViceGarage 0x01517F10 collision)
     static constexpr std::uint64_t kUiEventsNotifyFieldChangedHash  = 0x044CC950ULL;
     static constexpr std::uint64_t kHudCreateLocalizedText          = 0x03758AE0ULL; // inner of 0x037589B0
 
@@ -63,8 +64,8 @@ struct Rvas1021 {
         0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48};
     static constexpr std::array<std::uint8_t, 8> kPrologueDatabindingUnregisterObj{
         0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57};
-    static constexpr std::array<std::uint8_t, 8> kPrologueUiEventsNotifyFieldChanged{
-        0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48};
+    static constexpr std::array<std::uint8_t, 8> kPrologueUiEventsNotifyFieldChangedCore{
+        0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53};
     static constexpr std::array<std::uint8_t, 8> kPrologueUiEventsNotifyFieldChangedHash{
         0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79};
     static constexpr std::array<std::uint8_t, 8> kPrologueHudCreateLocalizedText{

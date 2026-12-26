@@ -48,6 +48,13 @@ struct ListTracker {
     std::uint32_t lastShopItemHash = 0;
     std::uint32_t lastShopVarHash = 0;
     ULONGLONG lastShopItemTick = 0;
+    // 25ms burst filter for onVehItemVariant: single car = user scroll (apply!),
+    // 2+ distinct cars within 25ms = tab-switch list population (drop & keep bay car!).
+    bool varBurstPending = false;
+    std::uint32_t varBurstFirstItem = 0;
+    std::uint32_t varBurstFirstVar = 0;
+    int varBurstDistinct = 0;
+    ULONGLONG varBurstTick = 0;
 };
 inline ListTracker g_lists{};
 
@@ -179,9 +186,37 @@ inline void flushShopFocusTimeout() {
     bool emitClear = false;
     std::int32_t idx = -1;
     const ULONGLONG now = GetTickCount64();
+    // Flush 25ms onVehItemVariant burst filter:
+    //   distinct == 1 -> genuine single-row focus scroll -> apply stored vehicle!
+    //   distinct >= 2 -> Pay 'n' Spray tab-switch list-build burst -> drop & keep/restore bay car!
+    bool emitApply = false;
+    std::uint32_t applyItem = 0;
+    std::uint32_t applyVar = 0;
+    bool burstDropped = false;
     AcquireSRWLockExclusive(&g_lists.lock);
+    if (g_lists.varBurstPending && now >= g_lists.varBurstTick + 25ULL) {
+        g_lists.varBurstPending = false;
+        if (g_lists.varBurstDistinct == 1) {
+            if (!(g_lists.lastShopItemHash == g_lists.varBurstFirstItem &&
+                  g_lists.lastShopVarHash == g_lists.varBurstFirstVar &&
+                  now <= g_lists.lastShopItemTick + 150ULL &&
+                  g_state.inStorageTab.load(std::memory_order_relaxed))) {
+                g_lists.lastShopItemHash = g_lists.varBurstFirstItem;
+                g_lists.lastShopVarHash = g_lists.varBurstFirstVar;
+                g_lists.lastShopItemTick = now;
+                applyItem = g_lists.varBurstFirstItem;
+                applyVar = g_lists.varBurstFirstVar;
+                emitApply = true;
+            }
+        } else if (g_lists.varBurstDistinct >= 2) {
+            burstDropped = true;
+            g_lists.lastShopItemHash = 0;
+            g_lists.lastShopVarHash = 0;
+        }
+        g_lists.varBurstDistinct = 0;
+    }
     if (g_lists.shopFocusArmed && now >= g_lists.shopFocusTick + 45ULL) {
-        if (!g_lists.shopFocusHitVeh) {
+        if (!g_lists.shopFocusHitVeh && !emitApply) {
             emitClear = true;
             idx = g_lists.shopFocusIdx;
         }
@@ -189,8 +224,25 @@ inline void flushShopFocusTimeout() {
     }
     ReleaseSRWLockExclusive(&g_lists.lock);
 
+    if (emitApply) {
+        g_state.shopFocusArmTick.store(0ULL, std::memory_order_relaxed);
+        char buf[192]{};
+        std::snprintf(buf, sizeof(buf),
+                      R"({"tabStorage":true,"focusIdx":-2,"itemHash":%u,"variantHash":%u,"modelHex":"","panelReady":%s})",
+                      applyItem, applyVar,
+                      g_state.shopStatPanelPtr.load(std::memory_order_relaxed) != 0 ? "true" : "false");
+        g_state.pushEvent("ws:ui:shop_focus", buf);
+        return;
+    }
+    if (burstDropped) {
+        g_state.shopFocusArmTick.store(0ULL, std::memory_order_relaxed);
+        if (g_state.inStorageTab.load(std::memory_order_relaxed)) {
+            emitClear = true;
+        }
+    }
+
     ULONGLONG eeTick = g_state.shopFocusArmTick.load(std::memory_order_relaxed);
-    if (eeTick != 0 && now >= eeTick + 45ULL) {
+    if (eeTick != 0 && now >= eeTick + 55ULL) {
         if (g_state.shopFocusArmTick.compare_exchange_strong(eeTick, 0ULL, std::memory_order_relaxed)) {
             if (g_state.inStorageTab.load(std::memory_order_relaxed)) {
                 emitClear = true;
@@ -203,6 +255,8 @@ inline void flushShopFocusTimeout() {
         AcquireSRWLockExclusive(&g_lists.lock);
         g_lists.lastShopItemHash = 0;
         g_lists.lastShopVarHash = 0;
+        g_lists.varBurstPending = false;
+        g_lists.varBurstDistinct = 0;
         ReleaseSRWLockExclusive(&g_lists.lock);
         char buf[96]{};
         std::snprintf(buf, sizeof(buf), R"({"tabStorage":false,"focusIdx":%d,"itemHash":0,"modelHex":""})", idx);
@@ -227,41 +281,26 @@ inline void onVehItemVariant(Call* c) {
     if (curBayItem != 0 && itemHash == curBayItem) return;
 
     const ULONGLONG now = GetTickCount64();
-    std::int32_t idx = -2;
-    bool skipDup = false;
 
+    // Queue into the 25ms burst filter (flushed in flushShopFocusTimeout):
+    //   - Single car focused by user scroll -> distinct == 1 -> applied cleanly after 25ms!
+    //   - List population on switching to "На хранении" -> 2+ distinct cars in <25ms -> dropped!
     AcquireSRWLockExclusive(&g_lists.lock);
     if (g_lists.shopFocusArmed && !g_lists.shopFocusHitVeh && now <= g_lists.shopFocusTick + 45ULL) {
         g_lists.shopFocusHitVeh = true;
         g_lists.shopFocusArmed = false;
-        idx = g_lists.shopFocusIdx;
     }
-    if (g_lists.lastShopItemHash == itemHash && g_lists.lastShopVarHash == variantHash &&
-        now <= g_lists.lastShopItemTick + 150ULL &&
-        g_state.inStorageTab.load(std::memory_order_relaxed)) {
-        skipDup = true;
-    } else {
-        g_lists.lastShopItemHash = itemHash;
-        g_lists.lastShopVarHash = variantHash;
-        g_lists.lastShopItemTick = now;
+    if (!g_lists.varBurstPending || now > g_lists.varBurstTick + 25ULL) {
+        g_lists.varBurstPending = true;
+        g_lists.varBurstTick = now;
+        g_lists.varBurstFirstItem = itemHash;
+        g_lists.varBurstFirstVar = variantHash;
+        g_lists.varBurstDistinct = 1;
+    } else if (itemHash != g_lists.varBurstFirstItem) {
+        ++g_lists.varBurstDistinct;
     }
     ReleaseSRWLockExclusive(&g_lists.lock);
-
     g_state.shopFocusArmTick.store(0ULL, std::memory_order_relaxed);
-    if (skipDup) return;
-
-    char buf[192]{};
-    std::snprintf(buf, sizeof(buf),
-                  R"({"tabStorage":true,"focusIdx":%d,"itemHash":%u,"variantHash":%u,"modelHex":"","panelReady":%s})",
-                  idx, itemHash, variantHash,
-                  g_state.shopStatPanelPtr.load(std::memory_order_relaxed) != 0 ? "true" : "false");
-    g_state.pushEvent("ws:ui:shop_focus", buf);
-    char msg[160]{};
-    std::snprintf(msg, sizeof(msg),
-                  "[WAiNK Scanner] storage focus: idx=%d item=0x%08X var=0x%08X panel=0x%llX",
-                  idx, itemHash, variantHash,
-                  static_cast<unsigned long long>(g_state.shopStatPanelPtr.load(std::memory_order_relaxed)));
-    g_state.diagLog(msg);
 }
 
 // Capture VEHICLE::_GET_VEHICLE_MODEL_FROM_ITEM(itemHash) -> modelHash64 inside Pay 'n' Spray.

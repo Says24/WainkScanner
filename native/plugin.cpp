@@ -56,7 +56,7 @@ void emit_core_ready() {
                            popcount32(g_mask_scooter);
     std::snprintf(
         json, sizeof(json),
-        R"({"version":"1.1.0","hooks":%u,"hooksTotal":19,"wainkMask":%u,"panelMask":%u,"listsMask":%u,"hudMask":%u,"scooterMask":%u,"natives":%s})",
+        R"({"version":"1.1.1","hooks":%u,"hooksTotal":21,"wainkMask":%u,"panelMask":%u,"listsMask":%u,"hudMask":%u,"scooterMask":%u,"natives":%s})",
         total, g_mask_waink, g_mask_panel, g_mask_lists, g_mask_hud, g_mask_scooter,
         g_has_natives ? "true" : "false");
     g_host.get()->emit_event(
@@ -295,7 +295,7 @@ void VISE_CALL on_tick(void*, double /*dt_seconds*/) {
                     char hbuf[224]{};
                     std::snprintf(
                         hbuf, sizeof(hbuf),
-                        "[WAiNK Scanner] hooks active: waink=%u/5 panel=%u/2 lists=%u/5 hud=%u/4 scooter=%u/3",
+                        "[WAiNK Scanner] hooks active: waink=%u/5 panel=%u/2 lists=%u/5 hud=%u/4 scooter=%u/5",
                         popcount32(g_mask_waink), popcount32(g_mask_panel),
                         popcount32(g_mask_lists), popcount32(g_mask_hud), popcount32(g_mask_scooter));
                     g_host.log(VISE_LOG_INFO, hbuf);
@@ -375,7 +375,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (!api.has_capability("script_tick") || !host->unregister_tick)
         return VISE_ERR_NOT_SUPPORTED;
 
-    const auto meta = vise::fill_info(info, "WAiNK Scanner", "1.1.0", "WAiNK Scanner");
+    const auto meta = vise::fill_info(info, "WAiNK Scanner", "1.1.1", "WAiNK Scanner");
     if (meta != VISE_OK)
         return meta;
 

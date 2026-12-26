@@ -48,15 +48,17 @@ static constexpr std::uint32_t kParamExit          = joaat32_ci("EXIT");        
 static_assert(kParamVehicleCard == 0x2550B557u);
 static_assert(kParamExit        == 0x728E4B44u);
 
-static constexpr std::uint64_t kRvaGetMakeTextFromModel = 0x04A86960ULL;
-static constexpr std::uint64_t kRvaEventsUiPeekMsgInner = 0x044D1130ULL;
-static constexpr std::uint64_t kRvaUpdateVisTree        = 0x04F4E2C0ULL;
-static constexpr std::uint32_t kVisSlotPickerStatPanel  = 0x6Bu; // UI_VISIBILITY_SLOT_PICKER_STAT_INFO_PANEL
+static constexpr std::uint64_t kRvaGetMakeTextFromModel   = 0x04A86960ULL;
+static constexpr std::uint64_t kRvaEventsUiPeekMsgCore    = 0x04035E90ULL; // core tail-callee of 0x044D1130 (avoids ViceGarage 0x044D1130 collision)
+static constexpr std::uint64_t kRvaUpdateVisTree          = 0x04F4E2C0ULL;
+static constexpr std::uint64_t kRvaStatPanelGetExpanded   = 0x0445F400ULL; // 0x2AF962D0FF6A627F: profile setting 0x457 getter (only caller: shared func_81F1EA)
+static constexpr std::uint64_t kRvaStatPanelSetExpanded   = 0x044629E0ULL; // 0xC3DA0D0CF636657D: profile setting 0x457 setter (only callers: shared func_80B6D9/80B783)
+static constexpr std::uint32_t kVisSlotPickerStatPanel    = 0x6Bu; // UI_VISIBILITY_SLOT_PICKER_STAT_INFO_PANEL
 static constexpr std::array<std::uint8_t, 8> kPrologueCall{0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79};
-static constexpr std::array<std::uint8_t, 8> kProloguePeekInner{0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x85};
+static constexpr std::array<std::uint8_t, 8> kProloguePeekCore{0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC};
 static constexpr std::array<std::uint8_t, 8> kPrologueUpdateVisTree{0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57};
 
-using FnPeekMsgInner        = std::uint8_t (*)(std::uint32_t channel, void* outMsg);
+using FnPeekMsgCore         = std::uint8_t (*)(std::uint64_t queueMgr, std::uint32_t channel, void* outMsg);
 using FnUpdateVisTree       = void (*)(std::uint64_t slotNode, std::uint64_t mgr, std::uint32_t parentState);
 using FnDbRegister          = void (*)(std::uint32_t, const std::uint64_t*);
 using FnDbUnregister        = void (*)(const std::uint64_t*);
@@ -134,6 +136,8 @@ inline std::atomic<bool> g_hasArrHeader{false};
 static constexpr std::uint64_t kNativeGetMakeNameHashFromModel = 0xC25D404CF77FA2CDULL;
 static constexpr std::uint64_t kNativeGetDisplayNameFromModel  = 0x18E48FD30685E9FAULL;
 static constexpr std::uint64_t kNativeIsControlJustPressed     = 0xE224B6D0A7FBE8EFULL;
+static constexpr std::uint64_t kNativeIsControlPressed         = 0x6A8DA5B50C5DE432ULL;
+static constexpr std::uint64_t kNativeSetControlValueNextFrame = 0x045C4FA1175DA798ULL;
 static constexpr std::uint64_t kNativeGetPauseStateFlags       = 0x720E1FEEB8C2F549ULL;
 static constexpr std::uint32_t kInputGameMenuRs                = joaat32_ci("INPUT_GAME_MENU_RS");
 static constexpr std::uint32_t kVisSlotCash                    = 5u; // UI_VISIBILITY_SLOT_CASH (auto-hides in Pause/Photo/Cutscene)
@@ -169,8 +173,9 @@ struct ScooterCard {
     bool valid = false;
 };
 
+static constexpr std::int32_t kMaxScooterCards = 512; // supports vanilla garages + ViceGarage (up to 400+ vehicles)
 inline SRWLOCK g_scLock = SRWLOCK_INIT;
-inline std::array<ScooterCard, 64> g_cards{};
+inline std::array<ScooterCard, static_cast<std::size_t>(kMaxScooterCards)> g_cards{};
 inline std::uint64_t g_pendingModel = 0;
 inline std::uint64_t g_pendingMakeTex = 0;
 inline ULONGLONG     g_pendingModelTick = 0;
@@ -257,9 +262,23 @@ inline RacingClassData g_rc{};
 
 inline std::uint64_t g_fakeProviderPtr = 0;
 inline bool          g_pickerRegistered = false;
+inline ULONGLONG     g_pendingFinalUnregTick = 0; // deferred final fnUnreg after binding visible=0 so MV_HUD clears Picker UI!
 inline std::int32_t  g_lastRenderedPage = -1;
 inline std::atomic<bool> g_forcePickerVisible{false};
 inline std::atomic<bool> g_pickerSlotWasForced{false};
+
+// Pay 'n' Spray: skip redundant empty collapsed 3rd page (shared func_80B6D9 -> 0x044629E0(0))
+// by waiting for R3 release and pulsing INPUT_GAME_MENU_RS once via PAD::SET_CONTROL_VALUE_NEXT_FRAME!
+// State: 0=idle, 1=armed (wait R3 release), 2=pulsed group 2 (wait wrap), 3=pulsed group 0 fallback.
+inline std::atomic<int>       g_shopSkipState{0};
+inline std::atomic<ULONGLONG> g_shopSkipArmTick{0};
+inline std::atomic<ULONGLONG> g_shopSkipPulseTick{0};
+
+inline void requestShopSkipCollapsedPage() {
+    const ULONGLONG now = GetTickCount64();
+    g_shopSkipArmTick.store(now, std::memory_order_relaxed);
+    g_shopSkipState.store(1, std::memory_order_release);
+}
 
 inline void onApplyFromLuau(std::string_view sv) {
     const std::uint64_t model = jsonHex64(sv, "modelHex", 0);
@@ -554,7 +573,7 @@ inline void onFieldChangedScooter(std::uint64_t fieldAddr) {
     std::int32_t uid = -1;
     std::uint8_t isEmpty = 0;
     std::uint64_t makeTex = 0;
-    if (!readVal(cardAddr + 0x08ULL, uid) || uid < 0 || uid >= 64) return;
+    if (!readVal(cardAddr + 0x08ULL, uid) || uid < 0 || uid >= kMaxScooterCards) return;
     if (!readVal(cardAddr + 0x30ULL, isEmpty) || isEmpty > 1) return;
     readVal(cardAddr + 0x28ULL, makeTex);
 
@@ -588,14 +607,43 @@ inline void onFieldChangedScooter(std::uint64_t fieldAddr) {
 }
 
 inline void onGetMakeText(Call* c);
-inline std::uint8_t onPeekMessageInner(std::uint32_t chan, void* outMsg);
+inline std::uint8_t onPeekMessageCore(std::uint64_t queueMgr, std::uint32_t chan, void* outMsg);
 inline void onUpdateVisTree(std::uint64_t slotNode, std::uint64_t mgr, std::uint32_t parentState);
+inline void onGetStatPanelExpanded(Call* c);
+inline void onSetStatPanelExpanded(Call* c);
 
 inline HookSlot slots[] = {
     {"SCOOTER VEHICLE::_GET_VEHICLE_MAKE_TEXT_FROM_MODEL", kRvaGetMakeTextFromModel, kPrologueCall,          reinterpret_cast<void*>(onGetMakeText)},
-    {"SCOOTER UIEVENTS::EVENTS_UI_PEEK_MESSAGE (inner)",   kRvaEventsUiPeekMsgInner, kProloguePeekInner,     reinterpret_cast<void*>(onPeekMessageInner)},
+    {"SCOOTER UIEVENTS::EVENTS_UI_PEEK_MESSAGE (core)",    kRvaEventsUiPeekMsgCore,  kProloguePeekCore,      reinterpret_cast<void*>(onPeekMessageCore)},
     {"SCOOTER uiVisibilityManager::UpdateTree",            kRvaUpdateVisTree,        kPrologueUpdateVisTree, reinterpret_cast<void*>(onUpdateVisTree)},
+    {"SHOP STAT_PANEL_GET_EXPANDED_PREF",                  kRvaStatPanelGetExpanded, kPrologueCall,          reinterpret_cast<void*>(onGetStatPanelExpanded)},
+    {"SHOP STAT_PANEL_SET_EXPANDED_PREF",                  kRvaStatPanelSetExpanded, kPrologueCall,          reinterpret_cast<void*>(onSetStatPanelExpanded)},
 };
+
+// Always report stat info panel expanded preference as true so Pay 'n' Spray opens on Page 1 (Stats Bars),
+// never on the empty collapsed header-only page! (Only caller in game scripts: shared func_81F1EA L384479.)
+inline void onGetStatPanelExpanded(Call* c) {
+    reinterpret_cast<Handler>(slots[3].original)(c);
+    if (c && c->flags >= 0 && c->result) {
+        *c->result = 1ULL;
+    }
+}
+
+// Intercept shared func_80B6D9 / func_80B783 saving collapsed state (arg=0) when cycling R3 past Page 2 (Specs)
+// into the empty collapsed 3rd page: keep saved pref expanded (arg=1) and trigger immediate wrap back to Page 1!
+inline void onSetStatPanelExpanded(Call* c) {
+    if (c && c->flags >= 0 && c->args && g_state.shopMenuOpen.load(std::memory_order_relaxed)) {
+        const bool expanded = (static_cast<std::uint32_t>(c->args[0]) != 0u);
+        if (!expanded) {
+            c->args[0] = 1ULL; // never persist collapsed state to profile setting 0x457
+            requestShopSkipCollapsedPage();
+        } else {
+            // Successfully wrapped from collapsed page 2 back to page 0 (Stats Bars)!
+            g_shopSkipState.store(0, std::memory_order_release);
+        }
+    }
+    reinterpret_cast<Handler>(slots[4].original)(c);
+}
 
 inline void onUpdateVisTree(std::uint64_t slotNode, std::uint64_t mgr, std::uint32_t parentState) {
     const bool wantVis = g_forcePickerVisible.load(std::memory_order_relaxed);
@@ -649,13 +697,16 @@ inline void onGetMakeText(Call* c) {
     ReleaseSRWLockExclusive(&g_scLock);
 }
 
-inline std::uint8_t onPeekMessageInner(std::uint32_t chan, void* outMsg) {
-    const std::uint8_t ret = reinterpret_cast<FnPeekMsgInner>(slots[1].original)(chan, outMsg);
-    if (ret == 0 || !outMsg || chan != kChanCellphone || !g_scooterOpen.load(std::memory_order_relaxed)) return ret;
+inline std::uint8_t onPeekMessageCore(std::uint64_t queueMgr, std::uint32_t chan, void* outMsg) {
+    const std::uint8_t ret = reinterpret_cast<FnPeekMsgCore>(slots[1].original)(queueMgr, chan, outMsg);
+    if (ret == 0 || chan != kChanCellphone || !outMsg) return ret;
+    if (!g_scooterOpen.load(std::memory_order_relaxed)) return ret;
+
+    const auto outPtr = reinterpret_cast<std::uint64_t>(outMsg);
+    if (!isCanonicalAddr(outPtr, 16)) return ret;
 
     std::uint32_t d[4]{};
-    const auto outPtr = reinterpret_cast<std::uint64_t>(outMsg);
-    if (!isCanonicalAddr(outPtr, sizeof(d)) || !readable(static_cast<std::uintptr_t>(outPtr), d, sizeof(d))) {
+    if (!readable(static_cast<std::uintptr_t>(outPtr), d, sizeof(d))) {
         return ret;
     }
 
@@ -676,7 +727,7 @@ inline std::uint8_t onPeekMessageInner(std::uint32_t chan, void* outMsg) {
         // Ignore submenu action button focus (Deliver=0, Waypoint=1, Rename=2) while inside submenu!
         if (!g_inSubmenu.load(std::memory_order_relaxed)) {
             const std::int32_t uid = static_cast<std::int32_t>(d[2]);
-            if (uid >= 0 && uid < 64 && g_focusedUid.exchange(uid, std::memory_order_relaxed) != uid) {
+            if (uid >= 0 && uid < kMaxScooterCards && g_focusedUid.exchange(uid, std::memory_order_relaxed) != uid) {
                 g_waitOvrStartTick.store(GetTickCount64(), std::memory_order_relaxed);
                 g_panelDirty.store(true, std::memory_order_release);
             }
@@ -688,13 +739,52 @@ inline std::uint8_t onPeekMessageInner(std::uint32_t chan, void* outMsg) {
 inline void hidePickerPanel(bool onScriptThread = true) {
     g_forcePickerVisible.store(false, std::memory_order_release);
     g_lastRenderedPage = -1;
+    const auto fnUnreg = reinterpret_cast<FnDbUnregister>(g_fnDbUnregister.load(std::memory_order_acquire));
+    const auto fnReg   = reinterpret_cast<FnDbRegister>(g_fnDbRegister.load(std::memory_order_acquire));
     if (g_pickerRegistered) {
-        const auto fnUnreg = reinterpret_cast<FnDbUnregister>(g_fnDbUnregister.load(std::memory_order_acquire));
         if (fnUnreg && g_fakeProviderPtr != 0) {
             fnUnreg(&g_fakeProviderPtr);
-            g_pickerRegistered = false;
+        }
+        g_pickerRegistered = false;
+
+        // Bind a zeroed hidden StatPanel (visible=0, count=0) briefly before final unregister so
+        // MV_HUD clears PRE_Stat_Info_Panel_Picker and never leaks our last Scooter Bros car when
+        // vanilla Picker UIs (Race Picker, Gym Weight Picker, etc.) unhide slot 0x6B later!
+        const std::uint64_t hudTi = g_hudProviderTi.load(std::memory_order_relaxed);
+        const std::uint64_t spTi  = g_statPanelTi.load(std::memory_order_relaxed);
+        const std::uint64_t lTi   = g_listTi.load(std::memory_order_relaxed);
+        const std::uint64_t aTi   = g_arrTi.load(std::memory_order_relaxed);
+        if (onScriptThread && fnReg && hudTi && spTi && lTi && aTi) {
+            std::memset(g_fakePanel.bytes, 0, sizeof(g_fakePanel.bytes));
+            *reinterpret_cast<std::uint64_t*>(g_fakePanel.bytes + 0x00) = spTi;
+            g_fakePanel.bytes[0x08] = 0; // visible = false!
+            g_fakePanel.bytes[0x09] = 0; // _showPageSwitch = false!
+            g_fakePanel.bytes[0x29] = 0;
+            g_fakePanel.bytes[0x90] = 0;
+            g_fakePanel.bytes[0xE8] = 0;
+            g_fakeArr.typeInfo = aTi;
+            g_fakeArr.len = 0;
+            g_fakeArr.stride = 8;
+            g_fakeList.typeInfo = lTi;
+            g_fakeList.arrPtr = reinterpret_cast<std::uint64_t>(&g_fakeArr);
+            g_fakeList.count = 0;
+            g_fakeList.version += 1;
+            *reinterpret_cast<std::uint64_t*>(g_fakePanel.bytes + 0x98) = reinterpret_cast<std::uint64_t>(&g_fakeList);
+
+            std::memset(&g_fakeProvider, 0, sizeof(g_fakeProvider));
+            g_fakeProvider.typeInfo = hudTi;
+            g_fakeProvider.panelPtr = reinterpret_cast<std::uint64_t>(&g_fakePanel);
+            g_fakeProviderPtr = reinterpret_cast<std::uint64_t>(&g_fakeProvider);
+            fnReg(kHashPickerProvider, &g_fakeProviderPtr);
+            g_pendingFinalUnregTick = GetTickCount64() + 100ULL;
+            probeLog("[WS-SC] PickerPanel CLEARED (visible=0, deferred unreg in 100ms)");
+        } else {
+            g_pendingFinalUnregTick = 0;
             probeLog("[WS-SC] PickerPanel HIDDEN (unregistered 0x5AA04BB4)");
         }
+    } else if (!onScriptThread && g_pendingFinalUnregTick != 0) {
+        if (fnUnreg && g_fakeProviderPtr != 0) fnUnreg(&g_fakeProviderPtr);
+        g_pendingFinalUnregTick = 0;
     }
     if (onScriptThread) unpinAllLocTexts();
 }
@@ -747,8 +837,77 @@ inline bool pollPageFlipInput(const vise_host_api_v1* api) {
     return downNow && !prev;
 }
 
+inline void processShopSkipCollapsed(const vise_host_api_v1* api) {
+    const int st = g_shopSkipState.load(std::memory_order_acquire);
+    if (st == 0) return;
+
+    if (!g_state.shopMenuOpen.load(std::memory_order_relaxed) || !api || !api->invoke_native) {
+        g_shopSkipState.store(0, std::memory_order_release);
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    if (st == 1) {
+        // Wait briefly for user to release R3/C so IInputAction sees a clean 0 -> 1 rising edge
+        bool isDown = false;
+        for (std::uint64_t grp : {2ULL, 0ULL}) {
+            vise_native_ctx_v1 pctx{};
+            pctx.size = sizeof(pctx);
+            pctx.arg_count = 2;
+            pctx.args[0] = grp;
+            pctx.args[1] = static_cast<std::uint64_t>(kInputGameMenuRs);
+            if (api->invoke_native(api->ctx, kNativeIsControlPressed, &pctx) == VISE_OK &&
+                pctx.return_count >= 1 && pctx.returns[0] != 0) {
+                isDown = true;
+                break;
+            }
+        }
+        const ULONGLONG armTick = g_shopSkipArmTick.load(std::memory_order_relaxed);
+        if (isDown && now < armTick + 450ULL) return;
+
+        vise_native_ctx_v1 sctx{};
+        sctx.size = sizeof(sctx);
+        sctx.arg_count = 3;
+        sctx.args[0] = 2ULL; // FRONTEND_CONTROL (INPUT_GAME_MENU_RS)
+        sctx.args[1] = static_cast<std::uint64_t>(kInputGameMenuRs);
+        sctx.args[2] = 0x3F800000ULL; // 1.0f
+        api->invoke_native(api->ctx, kNativeSetControlValueNextFrame, &sctx);
+        g_shopSkipPulseTick.store(now, std::memory_order_relaxed);
+        g_shopSkipState.store(2, std::memory_order_release);
+    } else if (st == 2) {
+        // If frontend control group 2 didn't trigger wrap within 65ms, fall back to player control group 0
+        if (now >= g_shopSkipPulseTick.load(std::memory_order_relaxed) + 65ULL) {
+            vise_native_ctx_v1 sctx{};
+            sctx.size = sizeof(sctx);
+            sctx.arg_count = 3;
+            sctx.args[0] = 0ULL; // PLAYER_CONTROL fallback
+            sctx.args[1] = static_cast<std::uint64_t>(kInputGameMenuRs);
+            sctx.args[2] = 0x3F800000ULL; // 1.0f
+            api->invoke_native(api->ctx, kNativeSetControlValueNextFrame, &sctx);
+            g_shopSkipPulseTick.store(now, std::memory_order_relaxed);
+            g_shopSkipState.store(3, std::memory_order_release);
+        }
+    } else if (st == 3) {
+        if (now >= g_shopSkipPulseTick.load(std::memory_order_relaxed) + 100ULL) {
+            g_shopSkipState.store(0, std::memory_order_release);
+        }
+    }
+}
+
 // Executed safely on the script tick thread!
 inline void processScooterPanel(const vise_host_api_v1* api) {
+    processShopSkipCollapsed(api);
+
+    // Complete deferred final unregister after MV_HUD has bound our cleared visible=0 panel
+    if (g_pendingFinalUnregTick != 0 && GetTickCount64() >= g_pendingFinalUnregTick) {
+        g_pendingFinalUnregTick = 0;
+        const auto fnUnreg = reinterpret_cast<FnDbUnregister>(g_fnDbUnregister.load(std::memory_order_acquire));
+        if (fnUnreg && g_fakeProviderPtr != 0) {
+            fnUnreg(&g_fakeProviderPtr);
+            probeLog("[WS-SC] PickerPanel FINAL UNREGISTERED (cleanly released 0x5AA04BB4)");
+        }
+    }
+
     // Hard failsafe: hide panel if storage/garage stats are disabled or inside Pay 'n' Spray!
     if (!g_state.getConfig().storageTabSwitch || g_state.shopMenuOpen.load(std::memory_order_relaxed)) {
         if (g_pickerRegistered || g_forcePickerVisible.load(std::memory_order_relaxed)) {
@@ -786,7 +945,7 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     }
 
     const std::int32_t uid = g_focusedUid.load(std::memory_order_relaxed);
-    if (uid < 0 || uid >= 64) {
+    if (uid < 0 || uid >= kMaxScooterCards) {
         g_panelDirty.store(false, std::memory_order_relaxed);
         hidePickerPanel();
         return;
@@ -920,10 +1079,11 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     }
     // Unregister BEFORE modifying static C++ backing structs (and release previous GC pins)
     // so MV_HUD on the UI thread can never read half-written or GC-reclaimed LocalizedText pointers!
-    if (g_pickerRegistered) {
+    if (g_pickerRegistered || g_pendingFinalUnregTick != 0) {
         const auto fnUnreg = reinterpret_cast<FnDbUnregister>(g_fnDbUnregister.load(std::memory_order_acquire));
         if (fnUnreg && g_fakeProviderPtr != 0) fnUnreg(&g_fakeProviderPtr);
         g_pickerRegistered = false;
+        g_pendingFinalUnregTick = 0;
     }
     unpinAllLocTexts();
 

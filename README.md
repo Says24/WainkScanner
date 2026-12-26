@@ -1,6 +1,6 @@
 ![WAiNK Scanner](docs/images/banner.jpg)
 
-# WAiNK Scanner & Scooter Bros Stats
+# WAiNK Scanner
 
 [Русская версия](README.ru.md)
 
@@ -41,7 +41,7 @@ Extends the native **WAiNK** vehicle scanner, **Pay 'n' Spray** stats panel, and
 2. Make sure **VISE `0.9.7+`** is installed in your runner's VISE folder (the directory containing `vise.ini`, `plugins/`, and `scripts/`):
    - **VODKA:** main `VODKA\` folder (next to `vodka.exe`)
    - **Other runners:** the runner folder containing `vise.ini` (typically `<runner>\` or `<runner>\bin\`)
-3. Download the latest `WainkScanner-v1.1.0.zip` from the [Releases](https://github.com/Says24/WainkScanner/releases) page and extract it directly into that folder, preserving the `plugins/` and `scripts/` structure:
+3. Download the latest `WainkScanner-v1.1.1.zip` from the [Releases](https://github.com/Says24/WainkScanner/releases) page and extract it directly into that folder, preserving the `plugins/` and `scripts/` structure:
 
 ```text
 VODKA/   # (or your runner's VISE folder)
@@ -67,11 +67,12 @@ Delete the following files from your runner's VISE folder (e.g. `VODKA/`):
 | Input | Action |
 |---|---|
 | `D-Pad Up + RB` (in vehicle) | Open native WAiNK scanner (stays open while holding `D-Pad Up`; press `B` to exit) |
-| `R3` / `C` | Cycle stat pages (3 pages in WAiNK / Pay 'n' Spray; 2 pages in Scooter Bros) |
+| `R3` / `C` | Cycle stat pages (3 pages in WAiNK; 2 pages in Pay 'n' Spray and Scooter Bros) |
 | `F4` or `Insert` | Open VISE menu -> **WAiNK Scanner** (toggle features, trigger mode, scan range, RU/EN language, cache reset, debug log) |
 
 ## Notes & Known Limitations
 
+- **Mod compatibility:** Compatible with **ViceGarage** and **ViceGaragePics** (supports expanded garages up to 512 vehicles without hook conflicts).
 - **Body Condition in "Stored Vehicles":** Stored vehicles are not spawned in the world, so live body wear is shown as `-` instead of leaking your current vehicle's condition.
 - **Vehicle Type & Storage Capacity (Scooter Bros / "Stored Vehicles"):** Detected immediately for your active vehicle; for other garage vehicles, the exact vehicle class type and trunk capacity are cached to disk automatically on first drive, WAiNK scan, or Pay 'n' Spray inspection.
 
@@ -97,7 +98,7 @@ vise-mod-test.exe scripts --tests tests --natives path\to\natives.1.0.2.1.json
 
 ## Troubleshooting
 
-- If the mod does not load, verify your VISE version (`0.9.7+`) and check `vise.log` in your runner's VISE folder (e.g. `VODKA/`) for `[WAiNK Scanner] hooks active: waink=5/5 panel=2/2 lists=5/5`.
+- If the mod does not load, verify your VISE version (`0.9.7+`) and check `vise.log` in your runner's VISE folder (e.g. `VODKA/`) for `[WAiNK Scanner] hooks active: waink=5/5 panel=2/2 lists=5/5 hud=4/4 scooter=5/5`.
 - For bug reports, enable **Verbose diagnostic logs** in the in-game menu (`F4` -> WAiNK Scanner), reproduce the issue, and attach `vise.log` along with your runner name and VISE version.
 
 ## License & Disclaimer
@@ -105,5 +106,3 @@ vise-mod-test.exe scripts --tests tests --natives path\to\natives.1.0.2.1.json
 Released under the [MIT License](LICENSE).
 
 This is an independent, unofficial modification for offline single-player use. It contains no game assets or copyrighted material and is not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.
-
-LibertyCity.net - https://libertycity.net/user/Says24/

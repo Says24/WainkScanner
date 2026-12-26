@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.1] - 2026-12-27
+
+### Added
+- Full compatibility with **ViceGarage** (`ViceGarage.asi`) and **ViceGaragePics** (`ViceGaragePics.asi`): resolved VISE hook collisions by moving internal hooks to non-conflicting core callees and expanded internal garage card / cache capacities (up to 512 cards) for expanded garages.
+
+### Improved
+- **Pay 'n' Spray stats panel:** removed the empty collapsed 3rd page so `R3` / `C` cycles directly between the 2 data pages (Stats <-> Specs, 2-dot indicator), and ensured the panel always opens expanded on Page 1 by default.
+
+### Fixed
+- Fixed Scooter Bros vehicle stats panel leaking into unrelated Picker menus (such as street race selection and gym weight selection).
+- Fixed Pay 'n' Spray "Stored Vehicles" tab switch (`LB` / `RB`) occasionally latching onto the last car in the list instead of the active bay vehicle.
+
 ## [1.1.0] - 2026-12-25
 
 ### Added
