@@ -1,4 +1,7 @@
 #pragma once
+#include "ws_bags.hpp"
+#include "ws_bag_layout.hpp"
+#include "ws_weapon_db.hpp"
 #include "ws_mem.hpp"
 #include "ws_rvas.hpp"
 #include "ws_state.hpp"
@@ -12,6 +15,7 @@ namespace ws::hooks_panel {
 inline std::uint64_t createNativeIntLocText(std::int32_t value);
 inline std::uint64_t createNativeIntLocTextWithLabel(std::uint32_t labelHash, std::int32_t value);
 inline std::uint64_t createNativeLabelLocText(std::uint32_t labelHash);
+inline std::uint64_t prefixBagIcon(std::uint32_t blip, std::uint64_t text);
 inline std::uint64_t createNativeLoc2Args(std::uint32_t labelHash, std::uint64_t arg0, std::uint64_t arg1);
 inline void notifyFieldDirect(std::uint64_t fieldAddr);
 inline void writeBarComparison(std::uint64_t barAddr, float target, float base, bool doCompare,
@@ -48,15 +52,7 @@ static constexpr std::uint32_t kParamExit          = joaat32_ci("EXIT");        
 static_assert(kParamVehicleCard == 0x2550B557u);
 static_assert(kParamExit        == 0x728E4B44u);
 
-static constexpr std::uint64_t kRvaGetMakeTextFromModel   = 0x04A86960ULL;
-static constexpr std::uint64_t kRvaEventsUiPeekMsgCore    = 0x04035E90ULL; // core tail-callee of 0x044D1130 (avoids ViceGarage 0x044D1130 collision)
-static constexpr std::uint64_t kRvaUpdateVisTree          = 0x04F4E2C0ULL;
-static constexpr std::uint64_t kRvaStatPanelGetExpanded   = 0x0445F400ULL; // 0x2AF962D0FF6A627F: profile setting 0x457 getter (only caller: shared func_81F1EA)
-static constexpr std::uint64_t kRvaStatPanelSetExpanded   = 0x044629E0ULL; // 0xC3DA0D0CF636657D: profile setting 0x457 setter (only callers: shared func_80B6D9/80B783)
-static constexpr std::uint32_t kVisSlotPickerStatPanel    = 0x6Bu; // UI_VISIBILITY_SLOT_PICKER_STAT_INFO_PANEL
-static constexpr std::array<std::uint8_t, 8> kPrologueCall{0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79};
-static constexpr std::array<std::uint8_t, 8> kProloguePeekCore{0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC};
-static constexpr std::array<std::uint8_t, 8> kPrologueUpdateVisTree{0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57};
+static constexpr std::uint32_t kVisSlotPickerStatPanel = 0x6Bu; // UI_VISIBILITY_SLOT_PICKER_STAT_INFO_PANEL
 
 using FnPeekMsgCore         = std::uint8_t (*)(std::uint64_t queueMgr, std::uint32_t channel, void* outMsg);
 using FnUpdateVisTree       = void (*)(std::uint64_t slotNode, std::uint64_t mgr, std::uint32_t parentState);
@@ -65,10 +61,10 @@ using FnDbUnregister        = void (*)(const std::uint64_t*);
 using FnNotifyArrayAll      = void (*)(std::uint64_t listFieldAddr);
 using FnNotifyArrayAddedAt  = void (*)(std::uint64_t listFieldAddr, std::int32_t idx);
 
-static constexpr std::uint64_t kRvaNotifyArrayAllInner   = 0x044D1430ULL;
-static constexpr std::uint64_t kRvaNotifyArrayAddedInner = 0x05915100ULL;
-static constexpr std::uint64_t kRvaGcPinObject           = 0x05171EC0ULL;
-static constexpr std::uint64_t kRvaGcUnpinObject         = 0x05171EF0ULL;
+static constexpr std::uint64_t kRvaNotifyArrayAllInner   = Rvas1021::kNotifyArrayAllInner;
+static constexpr std::uint64_t kRvaNotifyArrayAddedInner = Rvas1021::kNotifyArrayAddedInner;
+static constexpr std::uint64_t kRvaGcPinObject           = Rvas1021::kGcPinObject;
+static constexpr std::uint64_t kRvaGcUnpinObject         = Rvas1021::kGcUnpinObject;
 using FnGcPinObject   = std::int32_t (*)(std::uint64_t obj);
 using FnGcUnpinObject = void (*)(std::int32_t handle);
 inline std::atomic<std::uint64_t> g_imageBase{0};
@@ -100,6 +96,58 @@ inline std::uint64_t pinLocText(std::uint64_t loc) {
         if (h >= 0) g_gcPins[g_gcPinCount++] = h;
     }
     return loc;
+}
+
+// Only an unplaced icon for formatted text, as in 0x28810676::00FFD1.
+// Never modify the vehicle's actual map blip.
+inline std::uint32_t g_bagBlip{};
+inline std::uint32_t bagBlip(const vise_host_api_v1* api) {
+    weapons::Natives n{api};
+    if (g_bagBlip && n.invoke(0xBF7F4C4E327D05E8ULL, {g_bagBlip})) return g_bagBlip;
+    g_bagBlip = std::uint32_t(n.invoke(0x3D69D139C1A6C206ULL, {0xF2EDB419u}));
+    if (!g_bagBlip || g_bagBlip == UINT32_MAX || !n.invoke(0xBF7F4C4E327D05E8ULL, {g_bagBlip}))
+        g_bagBlip = 0;
+    return g_bagBlip;
+}
+inline void releaseBagBlip(const vise_host_api_v1* api) {
+    if (!g_bagBlip) return;
+    weapons::Natives n{api};
+    alignas(16) std::uint64_t handle = g_bagBlip;
+    if (n.invoke(0xBF7F4C4E327D05E8ULL, {handle}))
+        n.invoke(0xB8555AB50D3C3625ULL, {reinterpret_cast<std::uint64_t>(&handle)});
+    if (n.ok) g_bagBlip = 0;
+}
+
+constexpr std::uint32_t kBagsLabel = 0x9278A4D0u;
+constexpr std::uint64_t kBadgeField = 0x68; // _secondaryLabelSubheaderRawText
+inline std::uint64_t badgeText(const vise_host_api_v1* api) {
+    const auto blip = bagBlip(api);
+    return blip ? hooks_panel::createNativeIntLocTextWithLabel(0x181F2823u, static_cast<int>(blip)) : 0;
+}
+struct BagLine {
+    std::uint64_t count{}, amount{};
+    bool icon{};
+};
+template<class Pin>
+inline BagLine bagLine(const vise_host_api_v1* api, bags::Result data, Pin pin) {
+    BagLine line{};
+    if (data.count < 0) {
+        line.amount = pin(hooks_panel::createNativeLabelLocText(0x9F59F80Au));
+        return line;
+    }
+    line.count = pin(hooks_panel::createNativeIntLocTextWithLabel(0xC777F9C9u, data.count));
+    if (!line.count) return {};
+    line.amount = pin(data.maximum >= 0
+        ? hooks_panel::createNativeIntLocTextWithLabel(0x381448CEu, data.maximum)
+        : hooks_panel::createNativeLabelLocText(0x9F59F80Au));
+    if (!line.amount) return {};
+    if (const auto blip = bagBlip(api)) {
+        if (const auto text = pin(hooks_panel::prefixBagIcon(blip, line.amount))) {
+            line.amount = text;
+            line.icon = true;
+        }
+    }
+    return line;
 }
 
 // Captured permanent RAGE VM typeInfo pointers (never move with GC!)
@@ -161,6 +209,30 @@ inline SRWLOCK g_ovrLock = SRWLOCK_INIT;
 inline LuauScooterOverride g_luauOvr{};
 inline std::uint64_t g_lastEmittedFocusModel = 0;
 
+// One native UiPickerPanelDataProvider. Hotel focus is supplied by the
+// interaction menu on the script thread, never by a fake phone card.
+struct HotelFocus {
+    std::uint64_t model{};
+    std::uint32_t id{}, revision{};
+    bool operator==(const HotelFocus&) const = default;
+};
+inline HotelFocus g_hotelFocus{}, g_hotelReply{};
+inline std::array<std::uint64_t,2> g_hotelVehicle{}; // Script thread, valid only with the matching focus.
+inline LuauScooterOverride g_hotelStats{};
+
+inline int hotelSeatCount(const vise_host_api_v1* api, const HotelFocus& focus,
+                          const std::array<std::uint64_t,2>& vehicle, int fallback) {
+    const auto [lo,hi] = vehicle;
+    if (!(lo || hi)) return fallback;
+    weapons::Natives n{api};
+    if (!n.invoke(0xD1F0E9882BD42914ULL,{lo,hi}) ||
+        n.invoke(0x6DEF2C9A2589560CULL,{lo,hi}) != focus.model ||
+        std::uint32_t(n.invoke(0x889D0264BB249D8DULL,{lo,hi,0x45EEBD7Du})) != focus.id)
+        return fallback;
+    const auto usable = n.invoke(NativeHash::kAvailableSeats,{lo,hi,1});
+    return usable > 0 && usable <= 20 ? static_cast<int>(usable) : fallback;
+}
+
 // Direct pointers to inner DATABINDING register/unregister functions (set by ws_hooks_lists)
 inline std::atomic<void*> g_fnDbRegister{nullptr};
 inline std::atomic<void*> g_fnDbUnregister{nullptr};
@@ -183,22 +255,32 @@ inline ULONGLONG     g_pendingModelTick = 0;
 inline std::atomic<std::uint64_t> g_scooterPtr{0};
 inline std::atomic<bool>          g_scooterOpen{false};
 inline std::atomic<std::int32_t>  g_focusedUid{-1};
+inline bags::Target scooterTarget() {
+    const int uid = g_focusedUid.load();
+    if (!g_scooterOpen.load() || uid < 0 || uid >= kMaxScooterCards) return {};
+    AcquireSRWLockShared(&g_scLock);
+    const auto card = g_cards[static_cast<std::size_t>(uid)];
+    ReleaseSRWLockShared(&g_scLock);
+    if (!card.valid || card.isEmpty || !card.modelHash64) return {};
+    return {bags::Screen::Scooter, card.modelHash64, 0, std::uint32_t(uid)};
+}
 inline std::atomic<bool>          g_panelDirty{false};
 inline std::atomic<bool>          g_panelHide{false};
 inline std::atomic<std::uint64_t> g_lastPeekSig{0};
 
 // Static C++ DataBinding backing structures (outside RAGE VM GC heap!)
-struct alignas(16) FakeObjArray5 {
+struct alignas(16) FakeObjArray6 {
     std::uint64_t typeInfo;   // +0x00
     std::uint32_t len;        // +0x08
     std::uint32_t pad0C;      // +0x0C
     std::uint32_t stride;     // +0x10
     std::uint32_t pad14[5];   // +0x14..+0x27
-    std::uint64_t elems[5];   // +0x28..+0x4F
+    std::uint64_t elems[6];   // +0x28..+0x57
+    std::uint64_t pad58;
 };
-static_assert(offsetof(FakeObjArray5, len)    == 0x08);
-static_assert(offsetof(FakeObjArray5, stride) == 0x10);
-static_assert(offsetof(FakeObjArray5, elems)  == 0x28);
+static_assert(offsetof(FakeObjArray6, len)    == 0x08);
+static_assert(offsetof(FakeObjArray6, stride) == 0x10);
+static_assert(offsetof(FakeObjArray6, elems)  == 0x28);
 
 struct alignas(16) FakeListObj {
     std::uint64_t typeInfo;   // +0x00
@@ -240,32 +322,68 @@ struct alignas(16) FakeDetailRow {
     std::uint64_t pad10;      // +0x10
     std::uint64_t pad18;      // +0x18
     std::uint64_t valueLoc;   // +0x20 (LocalizedText* _valueRawText)
-    std::uint64_t pad28;      // +0x28
+    std::uint64_t secondaryLoc; // +0x28 _valueSecondaryRawText
     std::uint8_t  hasValue;   // +0x30 (bool)
-    std::uint8_t  pad31[15];  // +0x31..+0x3F
+    std::uint8_t  hasSecondary;
+    std::uint8_t  pad32[0x1E]; // includes color fields and texture through +0x40
 };
 static_assert(offsetof(FakeDetailRow, labelHash) == 0x08);
 static_assert(offsetof(FakeDetailRow, valueLoc)  == 0x20);
 static_assert(offsetof(FakeDetailRow, hasValue)  == 0x30);
+static_assert(offsetof(FakeDetailRow, secondaryLoc) == 0x28);
+static_assert(offsetof(FakeDetailRow, hasSecondary) == 0x31 && sizeof(FakeDetailRow) == 0x50);
 
 // Permanent single-instance DataBinding backing objects (registered ONCE per Scooter Bros session,
 // updated in-place via native notifyFieldDirect / fnNotifyArrayAll - zero fnUnreg/fnReg churn!).
 inline FakeHudProvider g_fakeProvider{};
 inline FakeStatPanel   g_fakePanel{};
 inline FakeListObj     g_fakeList{};
-inline FakeObjArray5   g_fakeArr{};
+inline FakeObjArray6   g_fakeArr{};
 inline FakeBarWrapper  g_barWrappers[5]{};
 inline StatBarData     g_bars[5]{};
-inline FakeBarWrapper  g_detailWrappers[5]{};
-inline FakeDetailRow   g_details[5]{};
+inline FakeBarWrapper  g_detailWrappers[6]{};
+inline FakeDetailRow   g_details[6]{};
 inline RacingClassData g_rc{};
+
+struct SpecRowDef {
+    std::uint32_t lbl;
+    std::uint64_t val, secondary{};
+};
+inline void bindDetails(const SpecRowDef (&specs)[6], std::uint64_t dTi, std::uint64_t wTi, std::uint32_t dKey) {
+    for (std::size_t i = 0; i < std::size(specs); ++i) {
+        auto& r = g_details[i];
+        auto& w = g_detailWrappers[i];
+        r = {};
+        w = {};
+        g_fakeArr.elems[i] = 0;
+        if (i >= g_fakeArr.len) continue;
+        r.typeInfo = dTi;
+        r.labelHash = specs[i].lbl;
+        r.valueLoc = specs[i].val;
+        r.hasValue = r.valueLoc != 0;
+        r.secondaryLoc = specs[i].secondary; // SP_Banner_Values renders secondary first.
+        r.hasSecondary = r.secondaryLoc != 0;
+        w.typeInfo = wTi;
+        w.itemPtr = reinterpret_cast<std::uint64_t>(&r);
+        w.templateId = dKey;
+        g_fakeArr.elems[i] = reinterpret_cast<std::uint64_t>(&w);
+    }
+}
 
 inline std::uint64_t g_fakeProviderPtr = 0;
 inline bool          g_pickerRegistered = false;
-inline ULONGLONG     g_pendingFinalUnregTick = 0; // deferred final fnUnreg after binding visible=0 so MV_HUD clears Picker UI!
+inline ULONGLONG     g_pendingFinalUnregTick = 0; // start tick of visible=0 flush phase before final fnUnreg
 inline std::int32_t  g_lastRenderedPage = -1;
-inline std::atomic<bool> g_forcePickerVisible{false};
-inline std::atomic<bool> g_pickerSlotWasForced{false};
+inline std::atomic<bool>          g_forcePickerVisible{false};
+inline std::atomic<bool>          g_pickerClearing{false};
+inline std::atomic<std::uint32_t> g_pickerClearUiFrames{0};
+inline std::atomic<bool>          g_pickerSlotWasForced{false};
+inline std::atomic<bool>          g_pickerEverShown{false};
+// Track legitimate vanilla 0x5AA04BB4 (UiPickerPanelDataProvider) registrations so our slot 0x6B guard
+// blocks stale car panels in non-stat Pickers (gym weights, races) while leaving vanilla stat Pickers untouched.
+inline std::atomic<std::uint64_t> g_vanillaPickerPtr{0};
+inline std::atomic<std::uint64_t> g_vanillaPickerTi{0};
+inline std::atomic<bool>          g_vanillaPickerActive{false};
 
 // Pay 'n' Spray: skip redundant empty collapsed 3rd page (shared func_80B6D9 -> 0x044629E0(0))
 // by waiting for R3 release and pulsing INPUT_GAME_MENU_RS once via PAD::SET_CONTROL_VALUE_NEXT_FRAME!
@@ -280,6 +398,28 @@ inline void requestShopSkipCollapsedPage() {
     g_shopSkipState.store(1, std::memory_order_release);
 }
 
+inline bool showHotel(HotelFocus next) {
+    if (g_scooterOpen.load() || g_vanillaPickerActive.load() || g_state.shopMenuOpen.load() ||
+        g_state.cameraAppOpen.load() || !g_state.getConfig().hotelEnabled) next = {};
+    if (next == g_hotelFocus) return next.model != 0;
+    if (!g_hotelFocus.model || !next.model) g_scooterPage = 0;
+    AcquireSRWLockExclusive(&g_ovrLock);
+    g_hotelFocus = next;
+    ReleaseSRWLockExclusive(&g_ovrLock);
+    g_lastEmittedFocusModel = 0;
+    if (next.model) {
+        char payload[128]{};
+        std::snprintf(payload, sizeof(payload),
+            R"({"modelHex":"%016llX","id":%u,"revision":%u})", next.model, next.id, next.revision);
+        g_state.pushEvent("ws:hotel:focus", payload);
+        g_waitOvrStartTick = GetTickCount64();
+        g_panelDirty = true;
+    } else {
+        g_panelHide = true;
+    }
+    return next.model != 0;
+}
+
 inline void onApplyFromLuau(std::string_view sv) {
     const std::uint64_t model = jsonHex64(sv, "modelHex", 0);
     if (model == 0) return;
@@ -292,10 +432,19 @@ inline void onApplyFromLuau(std::string_view sv) {
     next.typeHash    = jsonU32(sv, "typeHash", 0);
 
     AcquireSRWLockExclusive(&g_ovrLock);
-    g_luauOvr = next;
+    const auto revision = jsonU32(sv, "revision", 0);
+    if (revision) {
+        const HotelFocus reply{model, jsonU32(sv, "id", 0), revision};
+        if (reply != g_hotelFocus) {
+            ReleaseSRWLockExclusive(&g_ovrLock);
+            return;
+        }
+        g_hotelReply = reply;
+        g_hotelStats = next;
+    } else g_luauOvr = next;
     ReleaseSRWLockExclusive(&g_ovrLock);
 
-    if (g_scooterOpen.load(std::memory_order_relaxed)) {
+    if (revision || g_scooterOpen.load(std::memory_order_relaxed)) {
         g_panelDirty.store(true, std::memory_order_release);
     }
 }
@@ -352,16 +501,36 @@ inline void onDbRegister(std::uint32_t hash, std::uint64_t ptr) {
         }
         if (rcTi)  g_rcTi.store(rcTi, std::memory_order_relaxed);
 
-        char buf[256]{};
-        std::snprintf(buf, sizeof(buf),
-                      "[WS-SC] boot TIs: hud=0x%llX panel=0x%llX list=0x%llX arr=0x%llX rc=0x%llX bar=0x%llX",
-                      static_cast<unsigned long long>(hudTi),
-                      static_cast<unsigned long long>(spTi),
-                      static_cast<unsigned long long>(lTi),
-                      static_cast<unsigned long long>(aTi),
-                      static_cast<unsigned long long>(rcTi),
-                      static_cast<unsigned long long>(g_barTi.load(std::memory_order_relaxed)));
-        probeLog(buf);
+        if (g_state.diagnostics()) {
+            char buf[256]{};
+            std::snprintf(buf, sizeof(buf),
+                          "[WS-SC] boot TIs: hud=0x%llX panel=0x%llX list=0x%llX arr=0x%llX rc=0x%llX bar=0x%llX",
+                          static_cast<unsigned long long>(hudTi),
+                          static_cast<unsigned long long>(spTi),
+                          static_cast<unsigned long long>(lTi),
+                          static_cast<unsigned long long>(aTi),
+                          static_cast<unsigned long long>(rcTi),
+                          static_cast<unsigned long long>(g_barTi.load(std::memory_order_relaxed)));
+            probeLog(buf);
+        }
+    } else if (hash == kHashPickerProvider) {
+        const std::uint64_t selfPtr = reinterpret_cast<std::uint64_t>(&g_fakeProvider);
+        if (ptr != 0 && ptr != selfPtr) {
+            g_vanillaPickerPtr.store(ptr, std::memory_order_relaxed);
+            const std::uint64_t vTi = safeQword(ptr);
+            if (vTi != 0) g_vanillaPickerTi.store(vTi, std::memory_order_relaxed);
+            g_vanillaPickerActive.store(true, std::memory_order_release);
+            // Yield slot 0x6B immediately if we were in the middle of a Scooter Bros clear flush
+            if (g_pickerClearing.exchange(false, std::memory_order_acq_rel)) {
+                g_forcePickerVisible.store(false, std::memory_order_release);
+            }
+            if (g_state.diagnostics()) {
+                char buf[128]{};
+                std::snprintf(buf, sizeof(buf), "[WS-SC] vanilla 0x5AA04BB4 REGISTERED ptr=0x%llX",
+                              static_cast<unsigned long long>(ptr));
+                probeLog(buf);
+            }
+        }
     } else if (hash == kHashScooterBros) {
         const std::uint64_t scTi = safeQword(ptr);
         if (scTi != 0) g_scooterTi.store(scTi, std::memory_order_relaxed);
@@ -378,15 +547,26 @@ inline void onDbRegister(std::uint32_t hash, std::uint64_t ptr) {
         g_pendingMakeTex = 0;
         g_pendingModelTick = 0;
         ReleaseSRWLockExclusive(&g_scLock);
-        char buf[128]{};
-        std::snprintf(buf, sizeof(buf), "[WS-SC] ScooterBros OPEN ptr=0x%llX ti=0x%llX",
-                      static_cast<unsigned long long>(ptr), static_cast<unsigned long long>(scTi));
-        probeLog(buf);
+        if (g_state.diagnostics()) {
+            char buf[128]{};
+            std::snprintf(buf, sizeof(buf), "[WS-SC] ScooterBros OPEN ptr=0x%llX ti=0x%llX",
+                          static_cast<unsigned long long>(ptr), static_cast<unsigned long long>(scTi));
+            probeLog(buf);
+        }
     }
 }
 
 inline void onDbUnregister(std::uint64_t ptr) {
-    if (ptr == 0) return;
+    if (ptr == 0 || ptr == reinterpret_cast<std::uint64_t>(&g_fakeProvider)) return;
+    if (g_vanillaPickerActive.load(std::memory_order_acquire)) {
+        const std::uint64_t vPtr = g_vanillaPickerPtr.load(std::memory_order_relaxed);
+        const std::uint64_t vTi  = g_vanillaPickerTi.load(std::memory_order_relaxed);
+        if ((vPtr != 0 && ptr == vPtr) || (vTi != 0 && safeQword(ptr) == vTi)) {
+            g_vanillaPickerActive.store(false, std::memory_order_release);
+            g_vanillaPickerPtr.store(0, std::memory_order_relaxed);
+            probeLog("[WS-SC] vanilla 0x5AA04BB4 UNREGISTERED");
+        }
+    }
     const std::uint64_t scPtr = g_scooterPtr.load(std::memory_order_relaxed);
     const std::uint64_t scTi  = g_scooterTi.load(std::memory_order_relaxed);
     const bool matchPtr = (scPtr != 0 && ptr == scPtr);
@@ -397,10 +577,12 @@ inline void onDbUnregister(std::uint64_t ptr) {
         g_scooterPtr.store(0, std::memory_order_relaxed);
         g_panelDirty.store(false, std::memory_order_relaxed);
         g_panelHide.store(true, std::memory_order_release);
-        char buf[128]{};
-        std::snprintf(buf, sizeof(buf), "[WS-SC] ScooterBros CLOSED (matchPtr=%d matchTi=%d ptr=0x%llX)",
-                      matchPtr ? 1 : 0, matchTi ? 1 : 0, static_cast<unsigned long long>(ptr));
-        probeLog(buf);
+        if (g_state.diagnostics()) {
+            char buf[128]{};
+            std::snprintf(buf, sizeof(buf), "[WS-SC] ScooterBros CLOSED (matchPtr=%d matchTi=%d ptr=0x%llX)",
+                          matchPtr ? 1 : 0, matchTi ? 1 : 0, static_cast<unsigned long long>(ptr));
+            probeLog(buf);
+        }
     }
 }
 
@@ -409,12 +591,14 @@ inline void onDetailRowSeen(std::uint64_t rowAddr) {
         const std::uint64_t ti = safeQword(rowAddr);
         if (ti != 0) {
             g_detailRowTi.store(ti, std::memory_order_release);
-            const std::uint64_t spTi = g_statPanelTi.load(std::memory_order_relaxed);
-            char buf[160]{};
-            std::snprintf(buf, sizeof(buf), "[WS-SC] captured detailRowTi=0x%llX (dSp=%+lld)",
-                          static_cast<unsigned long long>(ti),
-                          static_cast<long long>(static_cast<std::int64_t>(ti - spTi)));
-            probeLog(buf);
+            if (g_state.diagnostics()) {
+                const std::uint64_t spTi = g_statPanelTi.load(std::memory_order_relaxed);
+                char buf[160]{};
+                std::snprintf(buf, sizeof(buf), "[WS-SC] captured detailRowTi=0x%llX (dSp=%+lld)",
+                              static_cast<unsigned long long>(ti),
+                              static_cast<long long>(static_cast<std::int64_t>(ti - spTi)));
+                probeLog(buf);
+            }
         }
     }
 }
@@ -433,7 +617,7 @@ inline void onLivePanelSeen(std::uint64_t panelAddr) {
     if (!isCanonicalAddr(arrObj, 0x30) || count < 1 || count > 16) return;
     if (!readVal(arrObj + 0x10ULL, stride)) return;
 
-    if (!s_dumpedPanel.exchange(true, std::memory_order_relaxed)) {
+    if (g_state.diagnostics() && !s_dumpedPanel.exchange(true, std::memory_order_relaxed)) {
         std::uint64_t p28 = safeQword(panelAddr + 0x28ULL);
         std::uint64_t p30 = safeQword(panelAddr + 0x30ULL);
         std::uint64_t p40 = safeQword(panelAddr + 0x40ULL);
@@ -466,7 +650,7 @@ inline void onLivePanelSeen(std::uint64_t panelAddr) {
             } else {
                 // Dump entry[0..0x20] once so we see exact layout even if inner wasn't at +0x08!
                 static std::atomic<bool> s_dumpedEntry{false};
-                if (!s_dumpedEntry.exchange(true, std::memory_order_relaxed)) {
+                if (g_state.diagnostics() && !s_dumpedEntry.exchange(true, std::memory_order_relaxed)) {
                     char buf[256]{};
                     std::snprintf(buf, sizeof(buf),
                                   "[WS-SC] entry0 @0x%llX: q0=0x%llX q8=0x%llX q10=0x%llX q18=0x%llX",
@@ -498,16 +682,18 @@ inline void onBarWrapperSeen(std::uint64_t wrapperAddr, std::uint64_t barAddr, s
             g_arrHeaderBytes = hdr;
             g_hasArrHeader.store(true, std::memory_order_release);
         }
-        const std::uint64_t spTi = g_statPanelTi.load(std::memory_order_relaxed);
-        const std::int64_t dWrap = static_cast<std::int64_t>(wTi - spTi);
-        const std::int64_t dBar  = static_cast<std::int64_t>(bTi - spTi);
-        char buf[256]{};
-        std::snprintf(buf, sizeof(buf),
-                      "[WS-SC] captured wrapperTi=0x%llX (dSp=%+lld) barTi=0x%llX (dSp=%+lld) key=0x%08X",
-                      static_cast<unsigned long long>(wTi), static_cast<long long>(dWrap),
-                      static_cast<unsigned long long>(bTi), static_cast<long long>(dBar),
-                      key);
-        probeLog(buf);
+        if (g_state.diagnostics()) {
+            const std::uint64_t spTi = g_statPanelTi.load(std::memory_order_relaxed);
+            const std::int64_t dWrap = static_cast<std::int64_t>(wTi - spTi);
+            const std::int64_t dBar  = static_cast<std::int64_t>(bTi - spTi);
+            char buf[256]{};
+            std::snprintf(buf, sizeof(buf),
+                          "[WS-SC] captured wrapperTi=0x%llX (dSp=%+lld) barTi=0x%llX (dSp=%+lld) key=0x%08X",
+                          static_cast<unsigned long long>(wTi), static_cast<long long>(dWrap),
+                          static_cast<unsigned long long>(bTi), static_cast<long long>(dBar),
+                          key);
+            probeLog(buf);
+        }
     }
 }
 
@@ -516,18 +702,22 @@ inline void onBarTypeSeen(std::uint64_t barAddr, std::uint64_t rcAddr) {
         const std::uint64_t ti = safeQword(barAddr);
         if (ti != 0) {
             g_barTi.store(ti, std::memory_order_relaxed);
-            char buf[128]{};
-            std::snprintf(buf, sizeof(buf), "[WS-SC] captured barTi=0x%llX", static_cast<unsigned long long>(ti));
-            probeLog(buf);
+            if (g_state.diagnostics()) {
+                char buf[128]{};
+                std::snprintf(buf, sizeof(buf), "[WS-SC] captured barTi=0x%llX", static_cast<unsigned long long>(ti));
+                probeLog(buf);
+            }
         }
     }
     if (g_rcTi.load(std::memory_order_relaxed) == 0 && isCanonicalAddr(rcAddr, 8)) {
         const std::uint64_t ti = safeQword(rcAddr);
         if (ti != 0) {
             g_rcTi.store(ti, std::memory_order_relaxed);
-            char buf[128]{};
-            std::snprintf(buf, sizeof(buf), "[WS-SC] captured rcTi=0x%llX", static_cast<unsigned long long>(ti));
-            probeLog(buf);
+            if (g_state.diagnostics()) {
+                char buf[128]{};
+                std::snprintf(buf, sizeof(buf), "[WS-SC] captured rcTi=0x%llX", static_cast<unsigned long long>(ti));
+                probeLog(buf);
+            }
         }
     }
 }
@@ -559,10 +749,12 @@ inline void onFieldChangedScooter(std::uint64_t fieldAddr) {
             }
             ReleaseSRWLockExclusive(&g_scLock);
             if (rec0) {
-                char buf[160]{};
-                std::snprintf(buf, sizeof(buf), "[WS-SC] map uid=0 -> empty=0 model=0x%016llX",
-                              static_cast<unsigned long long>(m0));
-                probeLog(buf);
+                if (g_state.diagnostics()) {
+                    char buf[160]{};
+                    std::snprintf(buf, sizeof(buf), "[WS-SC] map uid=0 -> empty=0 model=0x%016llX",
+                                  static_cast<unsigned long long>(m0));
+                    probeLog(buf);
+                }
                 return;
             }
         }
@@ -599,10 +791,12 @@ inline void onFieldChangedScooter(std::uint64_t fieldAddr) {
     ReleaseSRWLockExclusive(&g_scLock);
 
     if (recorded) {
-        char buf[160]{};
-        std::snprintf(buf, sizeof(buf), "[WS-SC] map uid=%d -> empty=%d model=0x%016llX",
-                      uid, recEmpty ? 1 : 0, static_cast<unsigned long long>(recModel));
-        probeLog(buf);
+        if (g_state.diagnostics()) {
+            char buf[160]{};
+            std::snprintf(buf, sizeof(buf), "[WS-SC] map uid=%d -> empty=%d model=0x%016llX",
+                          uid, recEmpty ? 1 : 0, static_cast<unsigned long long>(recModel));
+            probeLog(buf);
+        }
     }
 }
 
@@ -613,18 +807,18 @@ inline void onGetStatPanelExpanded(Call* c);
 inline void onSetStatPanelExpanded(Call* c);
 
 inline HookSlot slots[] = {
-    {"SCOOTER VEHICLE::_GET_VEHICLE_MAKE_TEXT_FROM_MODEL", kRvaGetMakeTextFromModel, kPrologueCall,          reinterpret_cast<void*>(onGetMakeText)},
-    {"SCOOTER UIEVENTS::EVENTS_UI_PEEK_MESSAGE (core)",    kRvaEventsUiPeekMsgCore,  kProloguePeekCore,      reinterpret_cast<void*>(onPeekMessageCore)},
-    {"SCOOTER uiVisibilityManager::UpdateTree",            kRvaUpdateVisTree,        kPrologueUpdateVisTree, reinterpret_cast<void*>(onUpdateVisTree)},
-    {"SHOP STAT_PANEL_GET_EXPANDED_PREF",                  kRvaStatPanelGetExpanded, kPrologueCall,          reinterpret_cast<void*>(onGetStatPanelExpanded)},
-    {"SHOP STAT_PANEL_SET_EXPANDED_PREF",                  kRvaStatPanelSetExpanded, kPrologueCall,          reinterpret_cast<void*>(onSetStatPanelExpanded)},
+    {"SCOOTER VEHICLE::_GET_VEHICLE_MAKE_TEXT_FROM_MODEL", Rvas1021::kGetMakeTextFromModel, Rvas1021::kPrologueGetMakeTextFromModel, reinterpret_cast<void*>(onGetMakeText)},
+    {"SCOOTER UIEVENTS::EVENTS_UI_PEEK_MESSAGE (core)",    Rvas1021::kEventsUiPeekMsgCore, Rvas1021::kPrologueEventsUiPeekMsgCore, reinterpret_cast<void*>(onPeekMessageCore)},
+    {"SCOOTER uiVisibilityManager::UpdateTree",            Rvas1021::kUpdateVisTree, Rvas1021::kPrologueUpdateVisTree, reinterpret_cast<void*>(onUpdateVisTree)},
+    {"SHOP STAT_PANEL_GET_EXPANDED_PREF",                  Rvas1021::kStatPanelGetExpanded, Rvas1021::kPrologueStatPanelGetExpanded, reinterpret_cast<void*>(onGetStatPanelExpanded)},
+    {"SHOP STAT_PANEL_SET_EXPANDED_PREF",                  Rvas1021::kStatPanelSetExpanded, Rvas1021::kPrologueStatPanelSetExpanded, reinterpret_cast<void*>(onSetStatPanelExpanded)},
 };
 
 // Always report stat info panel expanded preference as true so Pay 'n' Spray opens on Page 1 (Stats Bars),
 // never on the empty collapsed header-only page! (Only caller in game scripts: shared func_81F1EA L384479.)
 inline void onGetStatPanelExpanded(Call* c) {
     reinterpret_cast<Handler>(slots[3].original)(c);
-    if (c && c->flags >= 0 && c->result) {
+    if (c && c->flags >= 0 && c->result && g_state.getConfig().enabled) {
         *c->result = 1ULL;
     }
 }
@@ -632,7 +826,7 @@ inline void onGetStatPanelExpanded(Call* c) {
 // Intercept shared func_80B6D9 / func_80B783 saving collapsed state (arg=0) when cycling R3 past Page 2 (Specs)
 // into the empty collapsed 3rd page: keep saved pref expanded (arg=1) and trigger immediate wrap back to Page 1!
 inline void onSetStatPanelExpanded(Call* c) {
-    if (c && c->flags >= 0 && c->args && g_state.shopMenuOpen.load(std::memory_order_relaxed)) {
+    if (c && c->flags >= 0 && c->args && g_state.getConfig().enabled && g_state.shopMenuOpen.load(std::memory_order_relaxed)) {
         const bool expanded = (static_cast<std::uint32_t>(c->args[0]) != 0u);
         if (!expanded) {
             c->args[0] = 1ULL; // never persist collapsed state to profile setting 0x457
@@ -646,9 +840,13 @@ inline void onSetStatPanelExpanded(Call* c) {
 }
 
 inline void onUpdateVisTree(std::uint64_t slotNode, std::uint64_t mgr, std::uint32_t parentState) {
-    const bool wantVis = g_forcePickerVisible.load(std::memory_order_relaxed);
-    const bool wasForced = g_pickerSlotWasForced.load(std::memory_order_relaxed);
-    if ((wantVis || wasForced) && isCanonicalAddr(mgr, 0x20 + (kVisSlotPickerStatPanel + 1) * 8) &&
+    const bool wantVis      = g_forcePickerVisible.load(std::memory_order_acquire);
+    const bool clearing     = g_pickerClearing.load(std::memory_order_acquire);
+    const bool wasForced    = g_pickerSlotWasForced.load(std::memory_order_relaxed);
+    const bool everShown    = g_pickerEverShown.load(std::memory_order_acquire);
+    const bool vanillaOwner = g_vanillaPickerActive.load(std::memory_order_acquire);
+    if ((wantVis || clearing || wasForced || (everShown && !vanillaOwner)) &&
+        isCanonicalAddr(mgr, 0x20 + (kVisSlotPickerStatPanel + 1) * 8) &&
         isCanonicalAddr(slotNode, 8)) {
         std::uint64_t pickerSlot = 0;
         if (readVal(mgr + 0x20ULL + static_cast<std::uint64_t>(kVisSlotPickerStatPanel) * 8ULL, pickerSlot) &&
@@ -667,16 +865,22 @@ inline void onUpdateVisTree(std::uint64_t slotNode, std::uint64_t mgr, std::uint
             const bool overlayBlocked = paused || ((parentState & 0x0Au) != 0u);
             g_pauseOrOverlayActive.store(overlayBlocked, std::memory_order_relaxed);
 
-            if (wantVis && !overlayBlocked) {
+            if ((wantVis || clearing) && !overlayBlocked && !vanillaOwner) {
                 writeVal<std::uint32_t>(slotNode + 0x04ULL, 1u); // UI_VISIBILITY_STATE_VISIBLE
                 parentState = 0u;
                 if (!g_pickerSlotWasForced.exchange(true, std::memory_order_relaxed)) {
                     probeLog("[WS-SC] vis slot 0x6B FORCED VISIBLE");
                 }
-            } else if (wasForced) {
+                if (clearing) {
+                    g_pickerClearUiFrames.fetch_add(1u, std::memory_order_release);
+                }
+            } else if (!vanillaOwner && (wasForced || everShown)) {
+                // Hard failsafe: once Scooter Bros has used slot 0x6B, keep it HIDDEN whenever Scooter Bros
+                // is closed and no vanilla stat Picker has registered 0x5AA04BB4 (prevents Gym / Race leaks!).
                 writeVal<std::uint32_t>(slotNode + 0x04ULL, 2u); // UI_VISIBILITY_STATE_HIDDEN
-                g_pickerSlotWasForced.store(false, std::memory_order_relaxed);
-                probeLog("[WS-SC] vis slot 0x6B RESTORED HIDDEN");
+                if (g_pickerSlotWasForced.exchange(false, std::memory_order_relaxed)) {
+                    probeLog("[WS-SC] vis slot 0x6B RESTORED HIDDEN");
+                }
             }
         }
     }
@@ -711,10 +915,12 @@ inline std::uint8_t onPeekMessageCore(std::uint64_t queueMgr, std::uint32_t chan
     }
 
     if (d[0] == kMsgAction) {
-        char abuf[128]{};
-        std::snprintf(abuf, sizeof(abuf), "[WS-SC] ACTION d1=0x%08X d2=0x%08X d3=0x%08X sub=%d",
-                      d[1], d[2], d[3], g_inSubmenu.load(std::memory_order_relaxed) ? 1 : 0);
-        probeLog(abuf);
+        if (g_state.diagnostics()) {
+            char abuf[128]{};
+            std::snprintf(abuf, sizeof(abuf), "[WS-SC] ACTION d1=0x%08X d2=0x%08X d3=0x%08X sub=%d",
+                          d[1], d[2], d[3], g_inSubmenu.load(std::memory_order_relaxed) ? 1 : 0);
+            probeLog(abuf);
+        }
         if (d[2] == kParamVehicleCard) {
             // Entered Vehicle Service submenu (Deliver / Waypoint / Rename): keep panel locked on current vehicle!
             g_inSubmenu.store(true, std::memory_order_relaxed);
@@ -737,54 +943,68 @@ inline std::uint8_t onPeekMessageCore(std::uint64_t queueMgr, std::uint32_t chan
 }
 
 inline void hidePickerPanel(bool onScriptThread = true) {
-    g_forcePickerVisible.store(false, std::memory_order_release);
     g_lastRenderedPage = -1;
     const auto fnUnreg = reinterpret_cast<FnDbUnregister>(g_fnDbUnregister.load(std::memory_order_acquire));
-    const auto fnReg   = reinterpret_cast<FnDbRegister>(g_fnDbRegister.load(std::memory_order_acquire));
     if (g_pickerRegistered) {
+        g_pickerRegistered = false;
+        if (onScriptThread && !g_vanillaPickerActive.load(std::memory_order_acquire)) {
+            // Clear the LIVE registered panel in-place and fire native field + array notifications
+            // (matching vanilla shared::func_57B911) BEFORE hiding slot 0x6B or unregistering 0x5AA04BB4!
+            // Keep slot 0x6B visible (while visible=0 keeps the widget invisible on screen) until
+            // onUpdateVisTree confirms >= 6 real UI frames so MV_HUD always flushes visible=0 cleanly.
+            auto* p = g_fakePanel.bytes;
+            *(p + 0x08) = 0; // visible = false
+            *(p + 0x09) = 0; // _showPageSwitch = false
+            *(p + 0x29) = 0; // _showTitle = false
+            *reinterpret_cast<std::uint64_t*>(p + 0x30) = 0; // makeLoc = null
+            *reinterpret_cast<std::uint64_t*>(p + 0x40) = 0; // modelLoc = null
+            *reinterpret_cast<std::uint64_t*>(p + 0x48) = 0; // brandTex = 0
+            *reinterpret_cast<std::uint64_t*>(p + kBadgeField) = 0;
+            *(p + 0x90) = 0; // _showStatsGroup = false
+            *(p + 0xE8) = 0; // _showRacingClass = false
+            g_fakeArr.len = 0;
+            g_fakeList.count = 0;
+            g_fakeList.version += 1;
+
+            const std::uint64_t pAddr = reinterpret_cast<std::uint64_t>(&g_fakePanel);
+            hooks_panel::notifyFieldDirect(pAddr + 0x08ULL);
+            hooks_panel::notifyFieldDirect(pAddr + 0x09ULL);
+            hooks_panel::notifyFieldDirect(pAddr + 0x29ULL);
+            hooks_panel::notifyFieldDirect(pAddr + 0x30ULL);
+            hooks_panel::notifyFieldDirect(pAddr + 0x40ULL);
+            hooks_panel::notifyFieldDirect(pAddr + 0x48ULL);
+            hooks_panel::notifyFieldDirect(pAddr + kBadgeField);
+            hooks_panel::notifyFieldDirect(pAddr + 0x90ULL);
+            hooks_panel::notifyFieldDirect(pAddr + 0xE8ULL);
+            const std::uint64_t baseAddr = g_imageBase.load(std::memory_order_acquire);
+            if (baseAddr != 0) {
+                const auto fnAll = reinterpret_cast<FnNotifyArrayAll>(baseAddr + kRvaNotifyArrayAllInner);
+                fnAll(pAddr + 0x98ULL);
+            }
+
+            g_pickerClearUiFrames.store(0u, std::memory_order_release);
+            g_pickerClearing.store(true, std::memory_order_release);
+            g_forcePickerVisible.store(true, std::memory_order_release);
+            g_pendingFinalUnregTick = GetTickCount64();
+            probeLog("[WS-SC] PickerPanel CLEARING in-place (visible=0 + field notifies, waiting >=6 UI frames)");
+            return; // unpinAllLocTexts() deferred until final fnUnreg completes!
+        }
+
+        // Non-script thread shutdown or vanilla Picker already took 0x5AA04BB4: unregister immediately
+        g_pickerClearing.store(false, std::memory_order_release);
+        g_forcePickerVisible.store(false, std::memory_order_release);
         if (fnUnreg && g_fakeProviderPtr != 0) {
             fnUnreg(&g_fakeProviderPtr);
         }
-        g_pickerRegistered = false;
-
-        // Bind a zeroed hidden StatPanel (visible=0, count=0) briefly before final unregister so
-        // MV_HUD clears PRE_Stat_Info_Panel_Picker and never leaks our last Scooter Bros car when
-        // vanilla Picker UIs (Race Picker, Gym Weight Picker, etc.) unhide slot 0x6B later!
-        const std::uint64_t hudTi = g_hudProviderTi.load(std::memory_order_relaxed);
-        const std::uint64_t spTi  = g_statPanelTi.load(std::memory_order_relaxed);
-        const std::uint64_t lTi   = g_listTi.load(std::memory_order_relaxed);
-        const std::uint64_t aTi   = g_arrTi.load(std::memory_order_relaxed);
-        if (onScriptThread && fnReg && hudTi && spTi && lTi && aTi) {
-            std::memset(g_fakePanel.bytes, 0, sizeof(g_fakePanel.bytes));
-            *reinterpret_cast<std::uint64_t*>(g_fakePanel.bytes + 0x00) = spTi;
-            g_fakePanel.bytes[0x08] = 0; // visible = false!
-            g_fakePanel.bytes[0x09] = 0; // _showPageSwitch = false!
-            g_fakePanel.bytes[0x29] = 0;
-            g_fakePanel.bytes[0x90] = 0;
-            g_fakePanel.bytes[0xE8] = 0;
-            g_fakeArr.typeInfo = aTi;
-            g_fakeArr.len = 0;
-            g_fakeArr.stride = 8;
-            g_fakeList.typeInfo = lTi;
-            g_fakeList.arrPtr = reinterpret_cast<std::uint64_t>(&g_fakeArr);
-            g_fakeList.count = 0;
-            g_fakeList.version += 1;
-            *reinterpret_cast<std::uint64_t*>(g_fakePanel.bytes + 0x98) = reinterpret_cast<std::uint64_t>(&g_fakeList);
-
-            std::memset(&g_fakeProvider, 0, sizeof(g_fakeProvider));
-            g_fakeProvider.typeInfo = hudTi;
-            g_fakeProvider.panelPtr = reinterpret_cast<std::uint64_t>(&g_fakePanel);
-            g_fakeProviderPtr = reinterpret_cast<std::uint64_t>(&g_fakeProvider);
-            fnReg(kHashPickerProvider, &g_fakeProviderPtr);
-            g_pendingFinalUnregTick = GetTickCount64() + 100ULL;
-            probeLog("[WS-SC] PickerPanel CLEARED (visible=0, deferred unreg in 100ms)");
-        } else {
-            g_pendingFinalUnregTick = 0;
-            probeLog("[WS-SC] PickerPanel HIDDEN (unregistered 0x5AA04BB4)");
-        }
+        g_pendingFinalUnregTick = 0;
+        probeLog("[WS-SC] PickerPanel HIDDEN (immediate unreg 0x5AA04BB4)");
     } else if (!onScriptThread && g_pendingFinalUnregTick != 0) {
+        g_pickerClearing.store(false, std::memory_order_release);
+        g_forcePickerVisible.store(false, std::memory_order_release);
         if (fnUnreg && g_fakeProviderPtr != 0) fnUnreg(&g_fakeProviderPtr);
         g_pendingFinalUnregTick = 0;
+    } else if (!g_pickerClearing.load(std::memory_order_acquire)) {
+        g_forcePickerVisible.store(false, std::memory_order_release);
     }
     if (onScriptThread) unpinAllLocTexts();
 }
@@ -804,9 +1024,10 @@ inline bool pollPageFlipInput(const vise_host_api_v1* api) {
             }
         }
     }
-    // 2) Hardware edge-triggered fallback (keyboard 'C' + XInput R3) in case phone UI disables native PAD group
-    bool downNow = (GetAsyncKeyState('C') & 0x8000) != 0;
-    if (!downNow) {
+    // 2) Hardware edge-triggered fallback (XInput R3 only; keyboard relies strictly on native INPUT_GAME_MENU_RS
+    //    so custom keybind mods like JF PC Native Controls never get false page flips on 'C')
+    bool downNow = false;
+    {
         struct XInputGamepad {
             std::uint16_t wButtons;
             std::uint8_t  bLeftTrigger, bRightTrigger;
@@ -841,7 +1062,7 @@ inline void processShopSkipCollapsed(const vise_host_api_v1* api) {
     const int st = g_shopSkipState.load(std::memory_order_acquire);
     if (st == 0) return;
 
-    if (!g_state.shopMenuOpen.load(std::memory_order_relaxed) || !api || !api->invoke_native) {
+    if (!g_state.getConfig().enabled || !g_state.shopMenuOpen.load(std::memory_order_relaxed) || !api || !api->invoke_native) {
         g_shopSkipState.store(0, std::memory_order_release);
         return;
     }
@@ -898,19 +1119,35 @@ inline void processShopSkipCollapsed(const vise_host_api_v1* api) {
 inline void processScooterPanel(const vise_host_api_v1* api) {
     processShopSkipCollapsed(api);
 
-    // Complete deferred final unregister after MV_HUD has bound our cleared visible=0 panel
-    if (g_pendingFinalUnregTick != 0 && GetTickCount64() >= g_pendingFinalUnregTick) {
-        g_pendingFinalUnregTick = 0;
-        const auto fnUnreg = reinterpret_cast<FnDbUnregister>(g_fnDbUnregister.load(std::memory_order_acquire));
-        if (fnUnreg && g_fakeProviderPtr != 0) {
-            fnUnreg(&g_fakeProviderPtr);
-            probeLog("[WS-SC] PickerPanel FINAL UNREGISTERED (cleanly released 0x5AA04BB4)");
+    // Complete deferred final unregister only after MV_HUD has processed visible=0 on real UI frames!
+    if (g_pendingFinalUnregTick != 0) {
+        const ULONGLONG nowTick = GetTickCount64();
+        const ULONGLONG elapsed = nowTick - g_pendingFinalUnregTick;
+        const std::uint32_t uiFrames = g_pickerClearUiFrames.load(std::memory_order_acquire);
+        const bool vanillaTookOver = g_vanillaPickerActive.load(std::memory_order_acquire);
+        if (vanillaTookOver || (uiFrames >= 6u && elapsed >= 150ULL) || elapsed >= 1500ULL) {
+            g_pickerClearing.store(false, std::memory_order_release);
+            g_forcePickerVisible.store(false, std::memory_order_release);
+            g_pendingFinalUnregTick = 0;
+            const auto fnUnreg = reinterpret_cast<FnDbUnregister>(g_fnDbUnregister.load(std::memory_order_acquire));
+            if (fnUnreg && g_fakeProviderPtr != 0) {
+                fnUnreg(&g_fakeProviderPtr);
+            }
+            unpinAllLocTexts();
+            if (g_state.diagnostics()) {
+                char fbuf[128]{};
+                std::snprintf(fbuf, sizeof(fbuf),
+                              "[WS-SC] PickerPanel FINAL UNREGISTERED (uiFrames=%u elapsed=%llu vanilla=%d)",
+                              uiFrames, static_cast<unsigned long long>(elapsed), vanillaTookOver ? 1 : 0);
+                probeLog(fbuf);
+            }
         }
     }
 
     // Hard failsafe: hide panel if storage/garage stats are disabled or inside Pay 'n' Spray!
-    if (!g_state.getConfig().storageTabSwitch || g_state.shopMenuOpen.load(std::memory_order_relaxed)) {
-        if (g_pickerRegistered || g_forcePickerVisible.load(std::memory_order_relaxed)) {
+    const bool hotel = g_hotelFocus.model != 0;
+    if ((!hotel && !g_state.getConfig().storageTabSwitch) || g_state.shopMenuOpen.load(std::memory_order_relaxed)) {
+        if (g_pickerRegistered || (g_forcePickerVisible.load(std::memory_order_relaxed) && !g_pickerClearing.load(std::memory_order_acquire))) {
             if (g_state.shopMenuOpen.load(std::memory_order_relaxed)) {
                 g_scooterOpen.store(false, std::memory_order_relaxed);
             }
@@ -927,7 +1164,7 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     }
 
     // Listen for R3 / C while Scooter Bros panel is open (and not paused) with 120ms debounce
-    if (g_scooterOpen.load(std::memory_order_relaxed) && g_pickerRegistered &&
+    if ((hotel || g_scooterOpen.load(std::memory_order_relaxed)) && g_pickerRegistered &&
         !g_pauseOrOverlayActive.load(std::memory_order_relaxed)) {
         const ULONGLONG now = GetTickCount64();
         if (pollPageFlipInput(api) && now >= g_lastPageFlipTick.load(std::memory_order_relaxed) + 120ULL) {
@@ -939,22 +1176,26 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     }
 
     if (!g_panelDirty.load(std::memory_order_acquire)) return;
-    if (!g_scooterOpen.load(std::memory_order_relaxed) || !api || !api->invoke_native) {
+    if ((!hotel && !g_scooterOpen.load(std::memory_order_relaxed)) || !api || !api->invoke_native) {
         g_panelDirty.store(false, std::memory_order_relaxed);
         return;
     }
 
-    const std::int32_t uid = g_focusedUid.load(std::memory_order_relaxed);
-    if (uid < 0 || uid >= kMaxScooterCards) {
+    const std::int32_t uid = hotel ? -1 : g_focusedUid.load(std::memory_order_relaxed);
+    if (!hotel && (uid < 0 || uid >= kMaxScooterCards)) {
         g_panelDirty.store(false, std::memory_order_relaxed);
         hidePickerPanel();
         return;
     }
 
     ScooterCard card{};
-    AcquireSRWLockShared(&g_scLock);
-    card = g_cards[static_cast<std::size_t>(uid)];
-    ReleaseSRWLockShared(&g_scLock);
+    if (hotel) {
+        card = {g_hotelFocus.model, 0, false, true};
+    } else {
+        AcquireSRWLockShared(&g_scLock);
+        card = g_cards[static_cast<std::size_t>(uid)];
+        ReleaseSRWLockShared(&g_scLock);
+    }
 
     if (!card.valid || card.isEmpty || card.modelHash64 == 0) {
         g_panelDirty.store(false, std::memory_order_relaxed);
@@ -966,7 +1207,7 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     const ULONGLONG now = GetTickCount64();
 
     // Notify Luau to resolve FleetCache (tuned stats + real Strength + persistent trunk storageCap)
-    if (g_lastEmittedFocusModel != card.modelHash64) {
+    if (!hotel && g_lastEmittedFocusModel != card.modelHash64) {
         g_lastEmittedFocusModel = card.modelHash64;
         g_waitOvrStartTick.store(now, std::memory_order_relaxed);
         char ev[96]{};
@@ -978,7 +1219,9 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     // Check if Luau FleetCache/VehicleDB reply has arrived for this model
     LuauScooterOverride ovr{};
     AcquireSRWLockShared(&g_ovrLock);
-    if (g_luauOvr.modelHash64 == card.modelHash64) {
+    if (hotel) {
+        if (g_hotelReply == g_hotelFocus) ovr = g_hotelStats;
+    } else if (g_luauOvr.modelHash64 == card.modelHash64) {
         ovr = g_luauOvr;
     }
     ReleaseSRWLockShared(&g_ovrLock);
@@ -1034,13 +1277,15 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
         }
         if (!okRoad && !okOff) return;
 
-        auto clamp10 = [](float v) { return v < 0.0f ? 0.0f : (v > 10.0f ? 10.0f : v); };
+        auto clamp10 = [](float v) { return (!std::isfinite(v) || v < 0.0f) ? 0.0f : (v > 10.0f ? 10.0f : v); };
+        const float rawSt = okOff ? offF[5] : roadF[5];
+        const float stBar = (std::isfinite(rawSt) && rawSt > 0.0f) ? clamp10(rawSt * 10.0f) : 3.0f;
         bars = {
             clamp10(roadF[1] / 100.0f),
             clamp10(roadF[3] / 100.0f),
             clamp10(roadF[2] / 100.0f),
             clamp10(offF[2]  / 100.0f),
-            3.0f, // stock fallback until Luau DB/FleetCache arrives 1 tick later
+            stBar,
         };
         road    = okRoad ? static_cast<std::int32_t>(std::floor(roadF[0])) : 0;
         offroad = okOff  ? static_cast<std::int32_t>(std::floor(offF[0]))  : 0;
@@ -1080,6 +1325,7 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     // Unregister BEFORE modifying static C++ backing structs (and release previous GC pins)
     // so MV_HUD on the UI thread can never read half-written or GC-reclaimed LocalizedText pointers!
     if (g_pickerRegistered || g_pendingFinalUnregTick != 0) {
+        g_pickerClearing.store(false, std::memory_order_release);
         const auto fnUnreg = reinterpret_cast<FnDbUnregister>(g_fnDbUnregister.load(std::memory_order_acquire));
         if (fnUnreg && g_fakeProviderPtr != 0) fnUnreg(&g_fakeProviderPtr);
         g_pickerRegistered = false;
@@ -1091,7 +1337,9 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     const std::uint64_t modelLoc = pinLocText(modelHash != 0 ? hooks_panel::createNativeLabelLocText(modelHash) : 0ULL);
 
     const BaselineState base = g_state.getBaseline();
+    const auto comparisons = g_state.getConfig();
     const bool doCompare = base.valid && (base.baselineModel != card.modelHash64);
+    const bool compareBars = doCompare && comparisons.compareStatBars;
 
     // Populate static DataBinding objects (reusing permanent &g_fakeProvider address)
     const std::uint64_t wTi   = g_wrapperTi.load(std::memory_order_acquire);
@@ -1099,7 +1347,17 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     const std::uint64_t dTi   = g_detailRowTi.load(std::memory_order_acquire);
     const std::uint32_t dKey  = g_detailKey.load(std::memory_order_acquire);
     const std::int32_t page   = g_scooterPage.load(std::memory_order_relaxed);
-    constexpr std::int32_t kItemCount = 5;
+    const bool details = page == 1 && dTi && wTi;
+    const auto data = hotel ? bags::forPanel(g_hotelFocus.id, g_hotelFocus.model, g_hotelFocus.revision)
+        : bags::forTarget({bags::Screen::Scooter, card.modelHash64, 0, std::uint32_t(uid)});
+    const auto pin = [](std::uint64_t text) {
+        const auto before = g_gcPinCount;
+        pinLocText(text);
+        return before < g_gcPinCount ? text : 0ULL;
+    };
+    const auto badge = data.count > 0 && (bag_layout::loaded.load() & 1u) ? pin(badgeText(api)) : 0ULL;
+    const BagLine bag = details ? bagLine(api, data, pin) : BagLine{};
+    const std::int32_t kItemCount = bag.amount ? 6 : 5;
 
     if (g_hasArrHeader.load(std::memory_order_acquire)) {
         std::memcpy(&g_fakeArr, g_arrHeaderBytes.data(), g_arrHeaderBytes.size());
@@ -1109,11 +1367,13 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     }
     g_fakeArr.len    = kItemCount;
     g_fakeArr.stride = 8;
+    g_fakeArr.elems[5] = 0;
 
-    if (page == 1 && dTi != 0 && wTi != 0) {
+    if (details) {
         // Page 2: Vehicle Specifications (Type, Era+Segment, Passengers, Trunk Storage, Specialty Profile)
         std::int32_t year = 0, seats = 0;
         hooks_panel::queryVehicleYearAndSeats(api, card.modelHash64, year, seats);
+        if (hotel) seats = hotelSeatCount(api,g_hotelFocus,g_hotelVehicle,seats);
         bool isMilitary = false;
         std::uint32_t typeHash = ovr.typeHash;
         if (typeHash == 0) typeHash = hooks_panel::queryVehicleTypeTag(api, card.modelHash64, isMilitary);
@@ -1145,33 +1405,23 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
             if (capLoc == 0) capLoc = pinLocText(hooks_panel::createNativeIntLocText(cap));
         }
 
-        struct SpecRowDef { std::uint32_t lbl; std::uint64_t val; };
-        const SpecRowDef specs[5] = {
+        const SpecRowDef specs[6] = {
             {0x8009F4BAu, pinLocText(typeHash != 0 ? hooks_panel::createNativeLabelLocText(typeHash) : hooks_panel::createNativeLabelLocText(kFallbackNone))},
             {0xE4C7375Au, eraLoc   != 0 ? eraLoc   : pinLocText(hooks_panel::createNativeLabelLocText(kFallbackNone))},
             {0x8FD61782u, seatsLoc != 0 ? seatsLoc : pinLocText(hooks_panel::createNativeLabelLocText(kFallbackNone))},
             {0xD514BF5Eu, capLoc   != 0 ? capLoc   : pinLocText(hooks_panel::createNativeLabelLocText(kFallbackNone))},
             {0x8762FC71u, pinLocText(shopHash != 0 ? hooks_panel::createNativeLabelLocText(shopHash) : hooks_panel::createNativeLabelLocText(kFallbackNone))},
+            {kBagsLabel, bag.amount, bag.count},
         };
-        for (int i = 0; i < 5; ++i) {
-            auto& r = g_details[i];
-            r.typeInfo  = dTi;
-            r.labelHash = specs[i].lbl;
-            r.valueLoc  = specs[i].val;
-            r.hasValue  = (specs[i].val != 0) ? 1u : 0u;
+        bindDetails(specs, dTi, wTi, dKey);
 
-            auto& w = g_detailWrappers[i];
-            w.typeInfo   = wTi;
-            w.itemPtr    = reinterpret_cast<std::uint64_t>(&r);
-            w.templateId = dKey;
-            g_fakeArr.elems[i] = reinterpret_cast<std::uint64_t>(&w);
+        if (g_state.diagnostics()) {
+            char p2log[192]{};
+            std::snprintf(p2log, sizeof(p2log),
+                          "[WS-SC] page2 uid=%d type=0x%08X year=%d seats=%d cap=%d shop=0x%08X",
+                          uid, typeHash, year, seats, cap, shopHash);
+            probeLog(p2log);
         }
-
-        char p2log[192]{};
-        std::snprintf(p2log, sizeof(p2log),
-                      "[WS-SC] page2 uid=%d type=0x%08X year=%d seats=%d cap=%d shop=0x%08X",
-                      uid, typeHash, year, seats, cap, shopHash);
-        probeLog(p2log);
     } else {
         // Page 1: 5 Native Stat Bars (with green/red comparison vs current/last active vehicle)
         static constexpr std::uint32_t kBarLabels[5] = {
@@ -1191,8 +1441,8 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
             hooks_panel::writeBarComparison(
                 reinterpret_cast<std::uint64_t>(&b),
                 bars[static_cast<std::size_t>(i)],
-                doCompare ? base.bars[static_cast<std::size_t>(i)] : bars[static_cast<std::size_t>(i)],
-                doCompare, false, nullptr);
+                compareBars ? base.bars[static_cast<std::size_t>(i)] : bars[static_cast<std::size_t>(i)],
+                compareBars, false, nullptr);
 
             if (wTi != 0) {
                 auto& w = g_barWrappers[i];
@@ -1223,16 +1473,20 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     g_rc.secondaryValLoc   = pinLocText(hooks_panel::createNativeIntLocText(offroad));
     g_rc.secondaryCompType = 0;
     g_rc.secondaryDeltaLoc = 0;
-    if (doCompare && base.road > 0) {
-        const std::int32_t rd = road - base.road;
-        const std::int32_t od = offroad - base.offroad;
-        if (rd != 0) {
-            g_rc.primaryCompType = (rd > 0) ? 1u : 2u;
-            g_rc.primaryDeltaLoc = pinLocText(hooks_panel::createNativeIntLocText(rd > 0 ? rd : -rd));
+    if (doCompare && comparisons.compareRacingClass) {
+        if (road > 0 && base.road > 0) {
+            const std::int32_t rd = road - base.road;
+            if (rd != 0) {
+                g_rc.primaryCompType = (rd > 0) ? 1u : 2u;
+                g_rc.primaryDeltaLoc = pinLocText(hooks_panel::createNativeIntLocText(rd > 0 ? rd : -rd));
+            }
         }
-        if (od != 0) {
-            g_rc.secondaryCompType = (od > 0) ? 1u : 2u;
-            g_rc.secondaryDeltaLoc = pinLocText(hooks_panel::createNativeIntLocText(od > 0 ? od : -od));
+        if (offroad > 0 && base.offroad > 0) {
+            const std::int32_t od = offroad - base.offroad;
+            if (od != 0) {
+                g_rc.secondaryCompType = (od > 0) ? 1u : 2u;
+                g_rc.secondaryDeltaLoc = pinLocText(hooks_panel::createNativeIntLocText(od > 0 ? od : -od));
+            }
         }
     }
 
@@ -1250,6 +1504,7 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     *reinterpret_cast<std::uint64_t*>(p + 0x30) = makeLoc;
     *reinterpret_cast<std::uint64_t*>(p + 0x40) = modelLoc;
     *reinterpret_cast<std::uint64_t*>(p + 0x48) = brandTex;
+    *reinterpret_cast<std::uint64_t*>(p + kBadgeField) = badge;
     *(p + 0x90) = 1; // _showStatsGroup
     *reinterpret_cast<std::uint64_t*>(p + 0x98) = reinterpret_cast<std::uint64_t>(&g_fakeList);
     *(p + 0xE8) = (page == 0) ? 1u : 0u;
@@ -1265,7 +1520,7 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
     g_pickerRegistered = true;
     g_lastRegTick.store(now, std::memory_order_relaxed);
 
-    // Fire post-register array notifications so MV_HUD spawns the 5 child items for the active page!
+    // Notify MV_HUD for every child on the active page.
     const std::uint64_t pAddr = reinterpret_cast<std::uint64_t>(&g_fakePanel);
     const std::uint64_t baseAddr = g_imageBase.load(std::memory_order_acquire);
     if (baseAddr != 0) {
@@ -1276,23 +1531,36 @@ inline void processScooterPanel(const vise_host_api_v1* api) {
             fnAdd(pAddr + 0x98ULL, i);
         }
     }
-    if (page == 1) {
-        for (int i = 0; i < 5; ++i) {
+    if (details) {
+        for (int i = 0; i < kItemCount; ++i) {
             const auto rAddr = reinterpret_cast<std::uint64_t>(&g_details[i]);
             hooks_panel::notifyFieldDirect(rAddr + offsetof(FakeDetailRow, valueLoc));
             hooks_panel::notifyFieldDirect(rAddr + offsetof(FakeDetailRow, hasValue));
+            if (i == 5) {
+                hooks_panel::notifyFieldDirect(rAddr + offsetof(FakeDetailRow, secondaryLoc));
+                hooks_panel::notifyFieldDirect(rAddr + offsetof(FakeDetailRow, hasSecondary));
+            }
         }
     }
 
     g_lastRenderedPage = page;
+    g_pickerEverShown.store(true, std::memory_order_release);
+    g_pickerClearing.store(false, std::memory_order_release);
     g_forcePickerVisible.store(true, std::memory_order_release);
 
-    char logbuf[192]{};
-    std::snprintf(logbuf, sizeof(logbuf),
-                  "[WS-SC] SHOWN 0x5AA04BB4 uid=%d page=%d model=0x%016llX st=%.1f road=%d off=%d cmp=%d ovr=%d",
-                  uid, page, static_cast<unsigned long long>(card.modelHash64),
-                  bars[4], road, offroad, doCompare ? 1 : 0, ovr.hasStats ? 1 : 0);
-    probeLog(logbuf);
+    if (g_state.diagnostics()) {
+        char logbuf[192]{};
+        std::snprintf(logbuf, sizeof(logbuf),
+                      "[WS-SC] SHOWN 0x5AA04BB4 uid=%d page=%d model=0x%016llX st=%.1f road=%d off=%d cmp=%d ovr=%d",
+                      uid, page, static_cast<unsigned long long>(card.modelHash64),
+                      bars[4], road, offroad, doCompare ? 1 : 0, ovr.hasStats ? 1 : 0);
+        probeLog(logbuf);
+        if (hotel) {
+            std::snprintf(logbuf,sizeof(logbuf),"[WS-HOTEL] stats id=%08X page=%d tuned=%d rows=%d bagCountLoc=%d bagValueLoc=%d icon=%d",
+                g_hotelFocus.id, page, int(ovr.hasStats), kItemCount, int(bag.count != 0), int(bag.amount != 0), int(bag.icon));
+            probeLog(logbuf);
+        }
+    }
 }
 
 inline unsigned start(const vise_host_api_v1* host, std::uint64_t imageBase) {
@@ -1310,12 +1578,19 @@ inline unsigned start(const vise_host_api_v1* host, std::uint64_t imageBase) {
         d.original = &s.original;
         if (host->register_hook(host->ctx, &d, &s.handle) == VISE_OK) {
             mask |= (1u << i);
+        } else {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] WARN hook failed: %s @ +0x%08llX",
+                          s.name, static_cast<unsigned long long>(s.rva));
+            vise::Host(host).log(VISE_LOG_WARN, msg);
         }
     }
     return mask;
 }
 
 inline void stop(const vise_host_api_v1* host) {
+    g_hotelFocus = g_hotelReply = {};
+    g_hotelStats = {};
     hidePickerPanel(false);
     if (!host || !host->unregister_hook) return;
     for (auto& s : slots) {

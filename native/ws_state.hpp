@@ -11,6 +11,8 @@
 
 namespace ws {
 
+inline constexpr bool kDeveloperBuild = std::string_view(WS_VERSION).ends_with("-dev");
+
 using HandleBytes = std::array<std::uint8_t, 16>;
 
 inline bool handleZero(const HandleBytes& h) {
@@ -164,10 +166,12 @@ inline bool jsonFloatArray5(std::string_view json, std::string_view key, std::ar
 }
 
 struct Config {
+    bool enabled                = true;
     bool unlockWainkStats       = true;
     bool allowInVehicle         = true;
     bool compareRacingClass     = true;
     bool compareStatBars        = true;
+    bool hotelEnabled           = true;
     bool storageTabSwitch       = true;
     bool showIdleVehicleMeters  = true;
     bool debugLog               = false;
@@ -205,7 +209,6 @@ struct PanelApplyCmd {
     std::int32_t roadAbsDelta = 0;
     std::int32_t offAbsDelta = 0;
     std::int32_t year = 0;
-    std::int32_t seats = 0;
     std::int32_t storageCap = 0;
     std::uint32_t itemHash = 0;
     std::uint32_t makeHash = 0;
@@ -254,6 +257,7 @@ struct SharedState {
     std::atomic<std::uint32_t> hudMetersRefreshGen{1u};
     std::atomic<bool> debugLogEnabled{false};
     std::atomic<std::uint64_t> cameraAppPtr{0};
+    std::atomic<std::uint64_t> cameraAppTi{0};
     std::atomic<std::uint64_t> shopMenuPtr{0};
     std::atomic<std::uint64_t> shopListPanelPtr{0}; // shop_controller_menu->f_F8 (focus trigger +0xEE)
     std::atomic<std::uint64_t> shopStatPanelPtr{0}; // shop_controller_menu->f_108 (stat_info_panel)
@@ -271,11 +275,15 @@ struct SharedState {
     std::size_t qHead = 0;
     std::size_t qCount = 0;
 
-    // Diagnostic logger callback (set by plugin.cpp; silent in release builds unless debugLogEnabled=true)
+    // A public build ignores even a stale debug preference or a direct config event.
     std::atomic<const vise_host_api_v1*> hostApi{nullptr};
 
+    bool diagnostics() const {
+        return kDeveloperBuild && debugLogEnabled.load(std::memory_order_relaxed);
+    }
+
     void diagLog(const char* msg) const {
-        if (!msg || !debugLogEnabled.load(std::memory_order_relaxed)) return;
+        if (!msg || !diagnostics()) return;
         const auto* api = hostApi.load(std::memory_order_acquire);
         if (api && api->log) {
             api->log(api->ctx, VISE_LOG_INFO, {msg, std::strlen(msg)});
@@ -341,6 +349,7 @@ struct SharedState {
 
     void reset() {
         AcquireSRWLockExclusive(&lock);
+        cfg = {};
         base = {};
         incarTarget = {};
         panelCmd = {};
@@ -358,6 +367,7 @@ struct SharedState {
         hudMetersRefreshGen.store(1u, std::memory_order_relaxed);
         debugLogEnabled.store(false, std::memory_order_relaxed);
         cameraAppPtr.store(0, std::memory_order_relaxed);
+        cameraAppTi.store(0, std::memory_order_relaxed);
         shopMenuPtr.store(0, std::memory_order_relaxed);
         shopListPanelPtr.store(0, std::memory_order_relaxed);
         shopStatPanelPtr.store(0, std::memory_order_relaxed);

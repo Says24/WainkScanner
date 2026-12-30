@@ -35,7 +35,8 @@ local pending_type_hash: number = 0
 
 -- Alternating text_set slot index (1 or 2) so UI bindings always detect value changes
 local text_slot = 1
-local queried_models: { [string]: boolean } = {}
+local elapsed_sec = 0.0
+local query_retry_at: { [string]: number } = {}
 
 function M.is_camera_open(): boolean
     return screens.camera
@@ -98,19 +99,14 @@ local function get_vehicle_label_hashes(model_hex16: string): (number, number)
     return make_h, model_h
 end
 
-local function get_vehicle_details(model_hex16: string): (number, number)
+local function get_vehicle_year(model_hex16: string): number
     local m64 = StatsMath.model_hex_with_prefix(model_hex16)
     local year = 0
-    local seats = 0
     local ok_y, y = pcall(vise.native.call, "VEHICLE::_GET_VEHICLE_YEAR_FROM_MODEL", "u64->i32", m64)
     if ok_y and type(y) == "number" and y >= 1900 and y <= 2099 then
         year = math.floor(y)
     end
-    local ok_s, s = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_MODEL_NUMBER_OF_SEATS", "u64->i32", m64)
-    if ok_s and type(s) == "number" and s > 0 and s <= 20 then
-        seats = math.floor(s)
-    end
-    return year, seats
+    return year
 end
 
 local function emit_fresh_restore()
@@ -121,13 +117,12 @@ local function emit_fresh_restore()
     local make_loc = "0x0"
     local model_loc = "0x0"
     local year = 0
-    local seats = 0
     local storage_cap = 0
     if mhex then
         make_h, model_h = get_vehicle_label_hashes(mhex)
         make_loc = create_loc_from_hash(make_h)
         model_loc = create_loc_from_hash(model_h)
-        year, seats = get_vehicle_details(mhex)
+        year = get_vehicle_year(mhex)
         storage_cap = FleetCache.get_storage_cap(mhex)
     end
     pcall(vise.events.emit, "ws:panel:restore", {
@@ -140,7 +135,6 @@ local function emit_fresh_restore()
         road = base.road,
         offroad = base.offroad,
         year = year,
-        seats = seats,
         storageCap = storage_cap,
     })
 end
@@ -251,8 +245,19 @@ end
 
 function M.tick(cfg: ConfigMod.Config, dt: number?)
     local step_dt = if type(dt) == "number" and dt > 0 then dt else 0.016
-    if not cfg.enabled or not vise.native.available() then
-        return
+    elapsed_sec += step_dt
+    if not vise.native.available() then return end
+    if not cfg.enabled or not cfg.storage_tab_switch then
+        if screens.shop and (shop_storage_active or shop_needs_restore) then
+            emit_fresh_restore()
+        end
+        shop_storage_active = false
+        shop_native_applied = false
+        shop_focused_model = nil
+        shop_needs_apply = false
+        shop_needs_restore = false
+        shop_nav_restore_timer = 0
+        if not cfg.enabled then return end
     end
 
     -- Resolve any pending WAiNK trunk storage capacity sample (entity handle -> model hash) and persist to disk
@@ -307,27 +312,45 @@ function M.tick(cfg: ConfigMod.Config, dt: number?)
         end
     end
 
-    -- 0b. Watch Pay 'n' Spray tab switches (LB/RB -> instant restore) and list navigation (Up/Down/W/S ->
-    --     0.12s restore watch so moving onto "Пусто" / empty slot / header cleanly restores current bay car).
-    if screens.shop and shop_storage_active and type(vise.input) == "table" then
-        local ok_lb, lb = pcall(vise.input.pad_just_pressed, "LB")
-        local ok_rb, rb = pcall(vise.input.pad_just_pressed, "RB")
-        local ok_q, kq = pcall(vise.input.just_pressed, "Q")
-        local ok_e, ke = pcall(vise.input.just_pressed, "E")
-        if (ok_lb and lb == true) or (ok_rb and rb == true) or (ok_q and kq == true) or (ok_e and ke == true) then
+    -- 0b. Watch Pay 'n' Spray tab switches (LB/RB or native tab controls -> instant restore) and list navigation
+    --     (0.12s restore watch so moving onto "Пусто" / empty slot / header cleanly restores current bay car).
+    if screens.shop and shop_storage_active then
+        local function ctrl_pressed(h: number): boolean
+            local ok2, v2 = pcall(vise.native.call, "PAD::IS_CONTROL_JUST_PRESSED", "i32,u32->b", 2, h)
+            if ok2 and v2 == true then
+                return true
+            end
+            local ok0, v0 = pcall(vise.native.call, "PAD::IS_CONTROL_JUST_PRESSED", "i32,u32->b", 0, h)
+            return ok0 and v0 == true
+        end
+        local tab_switched = ctrl_pressed(Constants.INPUT_GAME_MENU_TAB_LEFT)
+            or ctrl_pressed(Constants.INPUT_GAME_MENU_TAB_RIGHT)
+        if not tab_switched and type(vise.input) == "table" then
+            local ok_lb, lb = pcall(vise.input.pad_just_pressed, "LB")
+            local ok_rb, rb = pcall(vise.input.pad_just_pressed, "RB")
+            local ok_q, kq = pcall(vise.input.just_pressed, "Q")
+            local ok_e, ke = pcall(vise.input.just_pressed, "E")
+            tab_switched = (ok_lb and lb == true) or (ok_rb and rb == true) or (ok_q and kq == true) or (ok_e and ke == true)
+        end
+        if tab_switched then
             shop_storage_active = false
             shop_focused_model = nil
             shop_native_applied = false
             shop_nav_restore_timer = 0.0
             shop_needs_restore = true
         else
-            local ok_u, pu = pcall(vise.input.pad_just_pressed, "DPAD_UP")
-            local ok_d, pd = pcall(vise.input.pad_just_pressed, "DPAD_DOWN")
-            local ok_ku, ku = pcall(vise.input.just_pressed, "UP")
-            local ok_kd, kd = pcall(vise.input.just_pressed, "DOWN")
-            local ok_w, kw = pcall(vise.input.just_pressed, "W")
-            local ok_s, ks = pcall(vise.input.just_pressed, "S")
-            if (ok_u and pu) or (ok_d and pd) or (ok_ku and ku) or (ok_kd and kd) or (ok_w and kw) or (ok_s and ks) then
+            local nav_moved = ctrl_pressed(Constants.INPUT_GAME_MENU_UP)
+                or ctrl_pressed(Constants.INPUT_GAME_MENU_DOWN)
+            if not nav_moved and type(vise.input) == "table" then
+                local ok_u, pu = pcall(vise.input.pad_just_pressed, "DPAD_UP")
+                local ok_d, pd = pcall(vise.input.pad_just_pressed, "DPAD_DOWN")
+                local ok_ku, ku = pcall(vise.input.just_pressed, "UP")
+                local ok_kd, kd = pcall(vise.input.just_pressed, "DOWN")
+                local ok_w, kw = pcall(vise.input.just_pressed, "W")
+                local ok_s, ks = pcall(vise.input.just_pressed, "S")
+                nav_moved = (ok_u and pu) or (ok_d and pd) or (ok_ku and ku) or (ok_kd and kd) or (ok_w and kw) or (ok_s and ks)
+            end
+            if nav_moved then
                 shop_nav_restore_timer = 0.12
             elseif shop_nav_restore_timer > 0.0 then
                 shop_nav_restore_timer -= step_dt
@@ -382,8 +405,9 @@ function M.tick(cfg: ConfigMod.Config, dt: number?)
             shop_focused_model = mhex
             local resolved = FleetCache.resolve(mhex, nil, nil)
             if not resolved then
-                if not queried_models[mhex] then
-                    queried_models[mhex] = true
+                local next_at = query_retry_at[mhex] or 0.0
+                if elapsed_sec >= next_at then
+                    query_retry_at[mhex] = elapsed_sec + 2.0
                     pcall(vise.events.emit, "ws:db:query", { modelHex = mhex })
                 end
             else
@@ -396,7 +420,7 @@ function M.tick(cfg: ConfigMod.Config, dt: number?)
                 local make_h, model_h = get_vehicle_label_hashes(mhex)
                 local make_loc = create_loc_from_hash(make_h)
                 local model_loc = create_loc_from_hash(model_h)
-                local year, seats = get_vehicle_details(mhex)
+                local year = get_vehicle_year(mhex)
                 local storage_cap = FleetCache.get_storage_cap(mhex)
                 local road_val_loc = create_loc_from_text(Constants.TEXT_HASHES.road_val, tostring(resolved.road))
                 local off_val_loc = create_loc_from_text(Constants.TEXT_HASHES.off_val, tostring(resolved.offroad))
@@ -418,7 +442,6 @@ function M.tick(cfg: ConfigMod.Config, dt: number?)
                     roadAbsDelta = road_d.abs_delta,
                     offAbsDelta = off_d.abs_delta,
                     year = year,
-                    seats = seats,
                     storageCap = storage_cap,
                     makeHash = make_h,
                     modelHash = model_h,
@@ -454,7 +477,10 @@ function M.reset_for_test()
     shop_needs_restore = false
     pending_cap_focus_hex = nil
     pending_cap_val = 0
-    queried_models = {}
+    pending_type_focus_hex = nil
+    pending_type_hash = 0
+    elapsed_sec = 0.0
+    query_retry_at = {}
 end
 
 return M

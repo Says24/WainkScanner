@@ -1,5 +1,6 @@
 #pragma once
 #include "ws_state.hpp"
+#include "ws_hooks_panel.hpp"
 
 namespace ws::hooks_waink {
 
@@ -28,6 +29,7 @@ inline void onCanPhone(Call* c);
 inline void onCanCam(Call* c);
 inline void onIsInVehicle(Call* c);
 inline void onFocusEntity(Call* c);
+inline void onSeatQuery(Call* c);
 
 inline HookSlot slots[] = {
     {"_GET_HAS_PLAYER_TAGGED_VEHICLE", Rvas1021::kGetHasPlayerTaggedVehicle, Rvas1021::kPrologueGetHasPlayerTaggedVehicle, onTagged},
@@ -35,7 +37,13 @@ inline HookSlot slots[] = {
     {"MOBILE::_CAN_PED_USE_PHONE_CAMERA", Rvas1021::kMobileCanUsePhoneCamera, Rvas1021::kPrologueMobileCanUsePhoneCamera, onCanCam},
     {"PED::IS_PED_IN_ANY_VEHICLE", Rvas1021::kPedIsInAnyVehicle, Rvas1021::kProloguePedIsInAnyVehicle, onIsInVehicle},
     {"PLAYER::_GET_PLAYER_CURRENT_FOCUS_ENTITY", Rvas1021::kPlayerGetFocusEntity, Rvas1021::kProloguePlayerGetFocusEntity, onFocusEntity},
+    {"VEHICLE::_GET_NUM_AVAILABLE_VEHICLE_SEATS", Rvas1021::kScannerSeats, Rvas1021::kPrologueScannerSeats, onSeatQuery},
 };
+
+inline void onSeatQuery(Call* c) {
+    reinterpret_cast<Handler>(slots[5].original)(c);
+    hooks_panel::scannerSeats(c);
+}
 
 inline bool matchesPlayerPed(const std::uint64_t* args) {
     if (!args) return false;
@@ -60,6 +68,7 @@ inline bool isPlayerSeatedInVehicle() {
 inline void onTagged(Call* c) {
     reinterpret_cast<Handler>(slots[0].original)(c);
     if (!c || c->flags < 0 || !c->result) return;
+    hooks_panel::scannerHeader(c->args);
     if (g_state.getConfig().unlockWainkStats) {
         *c->result = 1ULL;
     }
@@ -80,13 +89,10 @@ inline void onCanPhone(Call* c) {
         }
         t_canPhoneArm = 2;
         t_canPhoneTick = now;
-        if (now > t_lastPhoneLog + 3000ULL) {
+        if (g_state.diagnostics() && now > t_lastPhoneLog + 3000ULL) {
             t_lastPhoneLog = now;
             g_state.diagLog("[WAiNK Scanner] onCanPhone in-car unlocked (0 -> 1)");
         }
-    } else if (*c->result != 0) {
-        t_canPhoneArm = 2;
-        t_canPhoneTick = now;
     }
 }
 
@@ -128,7 +134,7 @@ inline void onIsInVehicle(Call* c) {
     if (!matchesPlayerPed(c->args)) return;
 
     *c->result = 0ULL;
-    if (now > t_lastInVehLog + 10000ULL) {
+    if (g_state.diagnostics() && now > t_lastInVehLog + 10000ULL) {
         t_lastInVehLog = now;
         char msg[160]{};
         std::snprintf(msg, sizeof(msg),
@@ -172,7 +178,7 @@ inline void onFocusEntity(Call* c) {
                 std::memcpy(reinterpret_cast<void*>(outPtr), overrideVeh.data(), 16);
                 *c->result = 1ULL;
                 got = overrideVeh;
-                if (now > t_lastFocusLog + 2000ULL) {
+                if (g_state.diagnostics() && now > t_lastFocusLog + 2000ULL) {
                     t_lastFocusLog = now;
                     g_state.diagLog("[WAiNK Scanner] in-car focus override applied (external vehicle locked)");
                 }
@@ -314,12 +320,6 @@ inline void processInCarProbe(const vise::Host& host) {
         g_state.incarTarget = {};
     }
     ReleaseSRWLockExclusive(&g_state.lock);
-
-    char hex[33]{};
-    formatHexBytes16(hitVeh, hex);
-    char payload[96]{};
-    std::snprintf(payload, sizeof(payload), R"({"handle":"%s"})", hex);
-    g_state.pushEvent("ws:incar:hit", payload);
 }
 
 inline unsigned start(const vise_host_api_v1* api) {

@@ -1,6 +1,21 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## [1.2.0] - 2026-12-31
+
+### Added
+- **Weapon comparison in the weapon wheel & trunk:** compares firearms against the weapon in hand (and against the slot's initial weapon when browsing the trunk with `LT` / `RT`).
+- **Weapon comparison in gun shops & Modify:** compares catalog and display-case firearms against your equipped weapon of the same class, adds magazine capacity comparison on page 2, and shows the effect of installed parts in **Modify**.
+- **Y Hotel vehicle delivery:** lets you call your garage vehicles from the hotel phone or concierge menu, complete with the native vehicle stats panel.
+- **Trunk bags & loot value:** displays the number of bags in the trunk and estimated loot value in WAiNK, Scooter Bros, Y Hotel, and Pay 'n' Spray.
+- **Keyboard shortcut for in-vehicle WAiNK:** `Up + E` alongside `D-Pad Up + RB`, plus `Space` for handbrake while scanning.
+
+### Improved
+- In-vehicle scanning responsiveness and camera/exit behavior.
+- Vehicle stats comparison accuracy when switching cars and browsing garage lists.
+
+### Fixed
+- Fixed stale stats and ratings carrying over after switching vehicles or leaving menus.
+- Fixed street cars overwriting tuned stats of owned garage vehicles of the same model.
 
 ## [1.1.1] - 2026-12-27
 

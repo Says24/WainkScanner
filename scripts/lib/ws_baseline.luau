@@ -45,7 +45,7 @@ local state: BaselineSnapshot = {
 }
 
 local last_pushed_sig = ""
-local queried_models: { [string]: boolean } = {}
+local query_cooldown = 0.0
 local save_cooldown = 0.0
 
 local function handle_ok(h: any): boolean
@@ -62,8 +62,8 @@ local function read_owned_id(veh: string): number
         return 0
     end
     local ok_v, val = pcall(vise.native.call, "DECORATOR::DECOR_GET_INT", "h,u32->i32", veh, Constants.DECOR_OWNED_VEH_ID)
-    if ok_v and type(val) == "number" and val > 0 then
-        return math.floor(val)
+    if ok_v and type(val) == "number" and val ~= -1 then
+        return math.floor(val) % 4294967296
     end
     return 0
 end
@@ -82,19 +82,31 @@ function M.load()
         return
     end
     local mhex = StatsMath.normalize_model_hex(raw.m)
-    if mhex and type(raw.b) == "table" and #raw.b == 5 and type(raw.r) == "number" and type(raw.o) == "number" then
+    if mhex and type(raw.b) == "table" and #raw.b == 5
+        and type(raw.r) == "number" and raw.r == raw.r
+        and type(raw.o) == "number" and raw.o == raw.o then
+        local clean = table.create(5)
+        local sum = 0.0
+        for i = 1, 5 do
+            local v = raw.b[i]
+            if type(v) ~= "number" or v ~= v then
+                return
+            end
+            local q = StatsMath.quantize_bar(v)
+            clean[i] = q
+            sum += q
+        end
+        local rr = math.max(0, math.floor(raw.r + 0.5))
+        local ro = math.max(0, math.floor(raw.o + 0.5))
+        if sum <= 0.05 or (rr <= 0 and ro <= 0) then
+            return
+        end
         state.valid = true
         state.model_hex = mhex
-        state.owned_id = if type(raw.id) == "number" then math.floor(raw.id) else 0
-        state.bars = {
-            StatsMath.quantize_bar(raw.b[1]),
-            StatsMath.quantize_bar(raw.b[2]),
-            StatsMath.quantize_bar(raw.b[3]),
-            StatsMath.quantize_bar(raw.b[4]),
-            StatsMath.quantize_bar(raw.b[5]),
-        }
-        state.road = math.max(0, math.floor(raw.r + 0.5))
-        state.offroad = math.max(0, math.floor(raw.o + 0.5))
+        state.owned_id = if type(raw.id) == "number" and raw.id == raw.id and raw.id > 0 then math.floor(raw.id) else 0
+        state.bars = clean
+        state.road = rr
+        state.offroad = ro
         state.has_boost = raw.bs == true
         state.source = "TUNED"
         last_pushed_sig = ""
@@ -205,7 +217,7 @@ end
 
 -- Called when C++ returns live engine fallback ratings for an unindexed model.
 function M.on_db_result(model_hex: string, bars: { number }, road: number, offroad: number)
-    if state.model_hex == model_hex and (not state.valid or state.road == 0) then
+    if state.model_hex == model_hex and not state.valid and (road > 0 or offroad > 0) then
         state.valid = true
         state.bars = { bars[1], bars[2], bars[3], bars[4], bars[5] }
         state.road = road
@@ -228,7 +240,7 @@ function M.tick(dt: number)
     state.ped_hex = StatsMath.handle_to_hex(ped)
 
     -- 1. Check current vehicle player is seated in
-    local ok_cur, cur_veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h->h", ped)
+    local ok_cur, cur_veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
     local cur_valid = false
     if ok_cur and handle_ok(cur_veh) then
         local ok_ex, ex = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", cur_veh)
@@ -263,14 +275,27 @@ function M.tick(dt: number)
 
     if target_veh then
         local target_hex = StatsMath.handle_to_hex(target_veh)
-        if target_hex ~= state.base_veh_hex or not state.valid then
+        query_cooldown = math.max(0, query_cooldown - dt)
+        if target_hex ~= state.base_veh_hex then
+            -- A delayed lookup must never re-label the last car's ratings or tuning.
+            state.valid = false
+            state.model_hex = ""
+            state.base_veh_hex = target_hex
+            state.base_veh_handle = target_veh
+            state.owned_id = 0
+            state.bars = { 0, 0, 0, 0, 0 }
+            state.road = 0
+            state.offroad = 0
+            state.has_boost = false
+            state.source = "STOCK"
+            query_cooldown = 0
+        end
+        if not state.valid and query_cooldown <= 0 then
             local ok_m, raw_model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", target_veh)
             local mhex = if ok_m then StatsMath.normalize_model_hex(raw_model) else nil
             if mhex then
                 local oid = read_owned_id(target_veh)
                 local boost = read_has_boost(target_veh)
-                state.base_veh_handle = target_veh
-                state.base_veh_hex = target_hex
                 state.model_hex = mhex
                 state.owned_id = oid
                 state.has_boost = boost
@@ -281,10 +306,10 @@ function M.tick(dt: number)
                     state.bars = resolved.bars
                     state.road = resolved.road
                     state.offroad = resolved.offroad
-                    state.source = if cur_valid and resolved.source == "TUNED" then "TUNED" else resolved.source
+                    state.source = resolved.source
                     persist_baseline()
-                elseif not queried_models[mhex] then
-                    queried_models[mhex] = true
+                else
+                    query_cooldown = 2.0
                     pcall(vise.events.emit, "ws:db:query", { modelHex = mhex })
                 end
             end

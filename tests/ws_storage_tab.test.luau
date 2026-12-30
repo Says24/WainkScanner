@@ -89,5 +89,52 @@ T.test("Collects trunk storage capacity from Pay 'n' Spray & WAiNK and passes it
     T.equal(applies[#applies].payload.storageCap, 6)
     T.equal(applies[#applies].payload.itemHash, 4321)
 
+    cfg.enabled = false
+    T.clear_events()
+    StorageTab.tick(cfg, 0.016)
+    StorageTab.tick(cfg, 0.016)
+    T.equal(#T.events("ws:panel:restore"), 1)
+    T.equal(StorageTab.is_storage_tab_active(), false)
+
+    FleetCache.clear()
+end)
+
+T.test("unindexed stored vehicle retries ws:db:query after cooldown and applies on result", function()
+    StorageTab.reset_for_test()
+    FleetCache.clear()
+    local cfg = ConfigMod.defaults()
+    local unknown_hex = "0000000000099988"
+
+    T.fake("STREAMING::IS_MODEL_A_VEHICLE", "b", true)
+    T.fake("VEHICLE::_GET_VEHICLE_MAKE_NAME_HASH_FROM_MODEL", "u32", 0x11223344)
+    T.fake("VEHICLE::GET_DISPLAY_NAME_FROM_VEHICLE_MODEL", "u32", 0x55667788)
+    T.fake("HUD::_CREATE_LOCALIZED_TEXT", "u64", 0x12345678)
+
+    T.clear_events()
+    StorageTab.on_screen_event({ screen = "shop", open = true, ptr = "0x100000" })
+    StorageTab.on_shop_focus_event({ tabStorage = true, focusIdx = 1, itemHash = 7771, modelHex = unknown_hex })
+    StorageTab.tick(cfg, 0.016)
+    T.equal(#T.events("ws:db:query"), 1)
+
+    -- Immediate retry within cooldown is suppressed
+    StorageTab.on_shop_focus_event({ tabStorage = true, focusIdx = 1, itemHash = 7771, modelHex = unknown_hex })
+    StorageTab.tick(cfg, 0.5)
+    T.equal(#T.events("ws:db:query"), 1)
+
+    -- After 2s cooldown expires, ws:db:query retries cleanly
+    StorageTab.on_shop_focus_event({ tabStorage = true, focusIdx = 1, itemHash = 7771, modelHex = unknown_hex })
+    StorageTab.tick(cfg, 2.0)
+    T.equal(#T.events("ws:db:query"), 2)
+
+    -- Once engine returns stock ratings, panel applies cleanly
+    FleetCache.record_runtime_stock(unknown_hex, { 5.0, 5.5, 4.5, 4.0, 3.5 }, 480, 310)
+    StorageTab.on_db_result(unknown_hex)
+    StorageTab.tick(cfg, 0.016)
+    local applies = T.events("ws:panel:apply")
+    T.equal(#applies, 1)
+    T.equal(applies[1].payload.modelHex, unknown_hex)
+    T.equal(applies[1].payload.road, 480)
+
+    StorageTab.reset_for_test()
     FleetCache.clear()
 end)

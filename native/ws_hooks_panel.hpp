@@ -1,5 +1,8 @@
 #pragma once
 #include "ws_hooks_scooter.hpp"
+#include "ws_hooks_weapons.hpp"
+#include "ws_hotel_picker.hpp"
+#include "ws_vehicle_seats.hpp"
 #include "ws_state.hpp"
 #include <cmath>
 #include <cstdlib>
@@ -130,6 +133,13 @@ inline std::uint64_t createNativeLoc2Args(std::uint32_t labelHash, std::uint64_t
     return outLoc;
 }
 
+inline std::uint64_t prefixBagIcon(std::uint32_t blip, std::uint64_t text) {
+    const auto ti = g_boxedIntTypeInfo.load();
+    if (!ti || !blip || !text) return 0;
+    alignas(16) std::uint64_t boxed[2]{ti, blip};
+    return createNativeLoc2Args(0xFE379282u, reinterpret_cast<std::uint64_t>(boxed), text);
+}
+
 inline std::uint64_t createNativeIntLocText(std::int32_t value) {
     return createNativeIntLocTextWithLabel(GameHash::kLabelNumFormat, value);
 }
@@ -141,6 +151,91 @@ inline bool isBodyConditionLabel(std::uint32_t h) {
 
 inline thread_local std::uint64_t t_lastC7Loc = 0;
 inline thread_local std::int32_t  t_lastC7Val = 0;
+// shared::6094F9 notifies panel+48 immediately before 0435AC asks about
+// the tagged vehicle. The viewfinder can already be closed at this point.
+struct ScannerPanel {
+    std::uint64_t panel{}, header{}, seats{}, value{};
+    HandleBytes entity{};
+    std::uint64_t storage{}, capacity{};
+    std::uint64_t detailType{};
+};
+inline ScannerPanel scanner{}; // protected by g_state.lock
+struct SeatQuery {
+    HandleBytes entity{};
+    std::uint64_t at{};
+    int count{};
+};
+inline thread_local SeatQuery t_seatQuery{};
+inline thread_local std::uint64_t t_scannerSeats{};
+inline std::atomic<std::uint64_t> liveHudPanel{};
+inline std::atomic<unsigned> scannerTrace{};
+
+inline bool isHudPanel(std::uint64_t panel) {
+    const auto type = hooks_scooter::g_statPanelTi.load();
+    return type && panel && panel != reinterpret_cast<std::uint64_t>(&hooks_scooter::g_fakePanel) &&
+        weapons::field<std::uint64_t>(panel, 0) == type && weapons::field<std::uint64_t>(panel, 0x98);
+}
+inline void scannerHeader(const std::uint64_t* args) {
+    if (!args || g_state.shopMenuOpen.load() || t_lastNotifyAddr < 0x10048 ||
+        GetTickCount64() - t_lastNotifyTick > 100) return;
+    const auto panel = t_lastNotifyAddr - StatPanelOffsets::kBrandTex;
+    if (!isHudPanel(panel)) return;
+    ScannerPanel next{};
+    next.panel = panel;
+    next.header = weapons::field<std::uint64_t>(panel, StatPanelOffsets::kModelLoc);
+    std::memcpy(next.entity.data(), args + 1, next.entity.size());
+    if (handleZero(next.entity) || !next.header) return;
+    t_seatQuery = {};
+    liveHudPanel = panel;
+    AcquireSRWLockExclusive(&g_state.lock);
+    scanner = next;
+    ReleaseSRWLockExclusive(&g_state.lock);
+    if (g_state.diagnostics()) scannerTrace.fetch_or(1u);
+}
+
+// 0439F7 pairs the seat query with the numeric LabelBanner on the same thread.
+// The handle belongs to the displayed vehicle even when aim has since moved.
+inline void scannerSeats(const Call* c) {
+    t_seatQuery = {};
+    t_scannerSeats = 0;
+    if (!c || c->flags < 0 || !c->args || !c->result || c->args[2] != 1 ||
+        *c->result == 0 || *c->result > 99 || g_state.shopMenuOpen.load() ||
+        hooks_scooter::g_scooterOpen.load() || t_inPanelHook) return;
+    std::memcpy(t_seatQuery.entity.data(), c->args, t_seatQuery.entity.size());
+    t_seatQuery.at = GetTickCount64();
+    t_seatQuery.count = int(*c->result);
+}
+inline void scannerSeatRow(std::uint64_t row, std::uint64_t value) {
+    const auto query = t_seatQuery;
+    t_seatQuery = {};
+    if (handleZero(query.entity) || GetTickCount64() - query.at > 100 ||
+        query.count != t_lastC7Val || !value || value != t_lastC7Loc) {
+        if (g_state.diagnostics()) scannerTrace.fetch_or(2u);
+        return;
+    }
+    auto panel = liveHudPanel.load();
+    if (!isHudPanel(panel)) panel = 0;
+    const auto header = weapons::field<std::uint64_t>(panel, StatPanelOffsets::kModelLoc);
+    if (!panel) {
+        if (g_state.diagnostics()) scannerTrace.fetch_or(4u);
+        return;
+    }
+    const auto type=weapons::field<std::uint64_t>(row,0);
+    AcquireSRWLockExclusive(&g_state.lock);
+    scanner = {panel, header, row, value, query.entity, 0, 0, type};
+    t_scannerSeats = row;
+    ReleaseSRWLockExclusive(&g_state.lock);
+    if (g_state.diagnostics()) scannerTrace.fetch_or(8u);
+}
+inline void clearScanner() {
+    t_seatQuery = {};
+    t_scannerSeats = 0;
+    liveHudPanel = 0;
+    scannerTrace = 0;
+    AcquireSRWLockExclusive(&g_state.lock);
+    scanner = {};
+    ReleaseSRWLockExclusive(&g_state.lock);
+}
 inline thread_local std::uint64_t t_lastCondLoc = 0;
 inline thread_local std::uint32_t t_lastCondHash = 0;
 inline thread_local std::uint64_t t_lastTypeLoc = 0;
@@ -255,11 +350,11 @@ inline std::uint32_t queryEntityTypeTag(const HandleBytes& vehHandle) {
     using FnExtractTags   = void (*)(std::uint64_t bitsetAddr, void* outVec);
     using FnFreeTags      = void (*)(std::uint64_t ptr);
 
-    const std::uint64_t ent = reinterpret_cast<FnResolveEntity>(imgBase + 0x00D35050ULL)(&vehHandle);
+    const std::uint64_t ent = reinterpret_cast<FnResolveEntity>(imgBase + Rvas1021::kResolveEntity)(&vehHandle);
     if (!isCanonicalAddr(ent, 0xA0)) return 0;
     std::uint32_t extIdx = 0;
     if (!readVal(ent + 0x9CULL, extIdx) || extIdx == 0) return 0;
-    const std::uint64_t vehExt = reinterpret_cast<FnGetVehExt>(imgBase + 0x04DB6340ULL)(extIdx);
+    const std::uint64_t vehExt = reinterpret_cast<FnGetVehExt>(imgBase + Rvas1021::kGetVehExt)(extIdx);
     if (!isCanonicalAddr(vehExt, 0x698)) return 0;
 
     struct alignas(16) TagVec {
@@ -268,7 +363,7 @@ inline std::uint32_t queryEntityTypeTag(const HandleBytes& vehHandle) {
         std::uint64_t ptr = 0;
     };
     TagVec vec{};
-    reinterpret_cast<FnExtractTags>(imgBase + 0x032EBDC0ULL)(vehExt + 0x680ULL, &vec);
+    reinterpret_cast<FnExtractTags>(imgBase + Rvas1021::kExtractVehTags)(vehExt + 0x680ULL, &vec);
 
     std::uint32_t matched = 0;
     if (vec.ptr != 0 && vec.count > 0 && vec.count <= 160 &&
@@ -283,7 +378,7 @@ inline std::uint32_t queryEntityTypeTag(const HandleBytes& vehHandle) {
         }
     }
     if (vec.ptr != 0) {
-        reinterpret_cast<FnFreeTags>(imgBase + 0x04D9C130ULL)(vec.ptr);
+        reinterpret_cast<FnFreeTags>(imgBase + Rvas1021::kFreeVehTags)(vec.ptr);
     }
     return matched;
 }
@@ -409,6 +504,12 @@ inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t cont
 
     const ULONGLONG now = GetTickCount64();
 
+    if (hotel::picker::vehicleLabel(labelHash)) {
+        const auto result = orig(outLoc, context, labelHash, argsArr);
+        hotel::picker::localized(labelHash, *outLoc);
+        return result;
+    }
+
     // Capture boxed int32 typeInfo (type_8000000B) from ANY localized text call with an int arg
     // so createNativeIntLocText() works immediately at boot (before any WAiNK scan).
     if (g_boxedIntTypeInfo.load(std::memory_order_relaxed) == 0 && argsArr != 0) {
@@ -420,6 +521,17 @@ inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t cont
                 g_boxedIntTypeInfo.store(ti, std::memory_order_release);
             }
         }
+    }
+
+    if (labelHash == bags::kTooltip && g_state.diagnostics()) bags::observeMap(argsArr);
+
+    if (labelHash == GameHash::kMagFormat) {
+        std::uint64_t addr{};
+        std::int32_t value{};
+        const bool ok = findBoxedInt32Addr(argsArr, addr, value);
+        const auto result = orig(outLoc, context, labelHash, argsArr);
+        if (ok && *outLoc) weapons::observeMagText(*outLoc, value);
+        return result;
     }
 
     if (labelHash == GameHash::kLabelRacingClass) {
@@ -473,7 +585,7 @@ inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t cont
         const bool inShop = g_state.shopMenuOpen.load(std::memory_order_relaxed);
         const bool sameBase = g_state.isFocusSameAsBaseline();
 
-        if (idx == 0 && now > t_lastCmpLog + 1000ULL) {
+        if (g_state.diagnostics() && idx == 0 && now > t_lastCmpLog + 1000ULL) {
             t_lastCmpLog = now;
             char msg[192]{};
             std::snprintf(msg, sizeof(msg),
@@ -501,7 +613,7 @@ inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t cont
                 if (deltaRes != 0) {
                     t_rc.pendingComp[idx] = compType;
                     t_rc.pendingDeltaLoc[idx] = deltaRes;
-                    if (now > t_lastCmpLog + 1000ULL) {
+                    if (g_state.diagnostics() && now > t_lastCmpLog + 1000ULL) {
                         t_lastCmpLog = now;
                         char msg[160]{};
                         std::snprintf(msg, sizeof(msg),
@@ -551,7 +663,9 @@ inline std::uint64_t onHudCreateLocText(std::uint64_t* outLoc, std::int32_t cont
         return ret;
     }
 
-    return orig(outLoc, context, labelHash, argsArr);
+    const auto result=orig(outLoc, context, labelHash, argsArr);
+    if (g_state.shopMenuOpen.load(std::memory_order_relaxed)) weapons::observeShopTitle(*outLoc,labelHash);
+    return result;
 }
 
 // Intercept core UIEVENTS::_EVENTS_UI_NOTIFY_FIELD_CHANGED callee (0x01517F60) to:
@@ -563,11 +677,41 @@ inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
                                      const std::uint32_t* changeType, std::uint32_t mode) {
     const auto orig = reinterpret_cast<FnNotifyFieldChangedCore>(slots[1].original);
     orig(mgr, fieldAddr, changeType, mode);
-    if (t_inPanelHook || mode != 2u) return;
-
-    if (!isValidUserAddr(fieldAddr, 1)) return;
+    if (t_inPanelHook || mode != 2u || !changeType || !isValidUserAddr(fieldAddr, 1)) return;
+    // Filter strictly to script UIEVENTS::_EVENTS_UI_NOTIFY_FIELD_CHANGED calls (0x01517F10 passes
+    // changeType = 0x3E97B7D7). Rejects 90+ unrelated C++ UI-thread callers (0x18872D8F).
+    if (!isCanonicalAddr(reinterpret_cast<std::uintptr_t>(changeType), sizeof(std::uint32_t)) ||
+        *changeType != GameHash::kUiNotifyScriptChangeType) {
+        return;
+    }
+    // shared::0D412A / 6315BF emit pageCount, showPageSwitch, then
+    // 647C09 emits showRacingClass for this same panel. Reacquire after VM moves.
+    if (fieldAddr > 0x100E8 && fieldAddr == t_lastNotifyAddr + (0xE8 - 9) &&
+        !g_state.shopMenuOpen.load() && isHudPanel(fieldAddr - 0xE8)) {
+        liveHudPanel = fieldAddr - 0xE8;
+        t_scannerSeats = 0;
+        AcquireSRWLockExclusive(&g_state.lock);
+        scanner.seats = scanner.value = scanner.storage = scanner.capacity = 0;
+        ReleaseSRWLockExclusive(&g_state.lock);
+    }
+    if (fieldAddr>0x100E5 && g_state.shopMenuOpen.load(std::memory_order_relaxed)) {
+        // Standalone inspections don't necessarily emit the E4/E5 pair.
+        // 837F5D writes panel.f_30 immediately before menu.f_20.
+        if ((fieldAddr&7)==5) weapons::observeShopMenu(fieldAddr-0xE5);
+        else if ((fieldAddr&7)==4) weapons::observeShopMenu(fieldAddr-0xE4);
+        else if (!(fieldAddr&7) && t_lastNotifyAddr==weapons::liveShopPanel.load()+0x30)
+            weapons::observeShopMenu(fieldAddr-0x20);
+    }
     t_lastNotifyAddr = fieldAddr;
     t_lastNotifyTick = GetTickCount64();
+    const auto hud = liveHudPanel.load();
+    if (hud && fieldAddr==hud+StatPanelOffsets::kModelLoc &&
+        !weapons::field<std::uint64_t>(hud,StatPanelOffsets::kModelLoc)) {
+        AcquireSRWLockExclusive(&g_state.lock);
+        scanner = {};
+        ReleaseSRWLockExclusive(&g_state.lock);
+        t_scannerSeats = 0;
+    }
 
     // Track shop_controller_menu list focus changes: shared::func_846456 (L536771) unconditionally
     // notifies &(shopMenuPtr->f_F8)->f_EE (2-byte aligned!) right before calling func_85BFD7 -> _GET_ITEM_VARIANT!
@@ -579,21 +723,24 @@ inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
             if (isCanonicalAddr(smPtr, 0x100) && readVal(smPtr + 0xF8, cand) && isCanonicalAddr(cand, 0xF0)) {
                 g_state.shopListPanelPtr.store(cand, std::memory_order_relaxed);
                 listPtr = cand;
-                char msg[160]{};
-                std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] shop listPtr resolved lazily: 0x%llX",
-                              static_cast<unsigned long long>(cand));
-                g_state.diagLog(msg);
+                if (g_state.diagnostics()) {
+                    char msg[160]{};
+                    std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] shop listPtr resolved lazily: 0x%llX",
+                                  static_cast<unsigned long long>(cand));
+                    g_state.diagLog(msg);
+                }
             }
         }
         if (listPtr != 0 && fieldAddr == listPtr + 0xEEULL) {
-            std::uint8_t eeVal = 0;
-            readVal(fieldAddr, eeVal);
             const ULONGLONG nowEe = GetTickCount64();
             // Arm timeout restore on EVERY f_F8+0xEE notification (shared::func_846456 L536771):
             // if a stored vehicle is focused, onVehItemVariant cancels this within <1ms;
             // if "Пусто", garage header, or tab switch, flushShopFocusTimeout restores the current bay car!
             g_state.shopFocusArmTick.store(nowEe, std::memory_order_relaxed);
-            if (nowEe > t_lastEeLog + 500ULL) {
+            weapons::onShopFocusChange(false);
+            if (g_state.diagnostics() && nowEe > t_lastEeLog + 500ULL) {
+                std::uint8_t eeVal = 0;
+                readVal(fieldAddr, eeVal);
                 t_lastEeLog = nowEe;
                 char emsg[96]{};
                 std::snprintf(emsg, sizeof(emsg), "[WAiNK Scanner] shop list f_F8+0xEE val=%u", eeVal);
@@ -607,6 +754,7 @@ inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
         const std::uint64_t smPtr = g_state.shopMenuPtr.load(std::memory_order_relaxed);
         if (smPtr != 0 && fieldAddr == smPtr + 0xD8ULL) {
             g_state.shopFocusArmTick.store(0ULL, std::memory_order_relaxed);
+            weapons::onShopFocusChange(true);
             if (g_state.inStorageTab.exchange(false, std::memory_order_relaxed)) {
                 g_state.shopReapplyTicks.store(0, std::memory_order_relaxed);
                 g_state.pushEvent("ws:ui:shop_focus", R"({"tabStorage":false,"focusIdx":-4,"itemHash":0,"modelHex":""})");
@@ -615,22 +763,22 @@ inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
         }
         // Pay 'n' Spray: remap 3-dot page indicator (f_10=3, f_C=1/2) to clean 2-dot indicator (f_10=2, f_C=0/1)
         // matching our auto-skip of the empty collapsed 3rd page (f_30 == 2).
+        // Also track compacted 2-page weapon stat_info_panel pointers on f_10==2 without hot-path overhead.
         const std::uint64_t spPtr = g_state.shopStatPanelPtr.load(std::memory_order_relaxed);
-        if (spPtr != 0 && (fieldAddr % 4ULL) == 0) {
-            if (fieldAddr == spPtr + 0x0CULL) {
-                std::int32_t fC = -1;
-                if (readVal(spPtr + 0x0CULL, fC) && (fC == 1 || fC == 2)) {
-                    writeVal<std::int32_t>(spPtr + 0x0CULL, fC - 1);
-                    writeVal<std::int32_t>(spPtr + 0x10ULL, 2);
-                    notifyFieldDirect(spPtr + 0x0CULL);
-                    notifyFieldDirect(spPtr + 0x10ULL);
-                }
-            } else if (fieldAddr == spPtr + 0x10ULL) {
+        if ((fieldAddr % 4ULL) == 0) {
+            if (spPtr != 0 && (fieldAddr == spPtr + 0x0CULL || fieldAddr == spPtr + 0x10ULL)) {
                 std::int32_t f10 = 0;
-                if (readVal(spPtr + 0x10ULL, f10) && f10 == 3) {
+                if (g_state.getConfig().enabled && readVal(spPtr + 0x10ULL, f10) && f10 == 3) {
+                    std::int32_t fC = -1;
+                    if (readVal(spPtr + 0x0CULL, fC) && (fC == 1 || fC == 2)) {
+                        writeVal<std::int32_t>(spPtr + 0x0CULL, fC - 1);
+                        notifyFieldDirect(spPtr + 0x0CULL);
+                    }
                     writeVal<std::int32_t>(spPtr + 0x10ULL, 2);
                     notifyFieldDirect(spPtr + 0x10ULL);
                 }
+            } else if (fieldAddr >= 0x10010ULL && !weapons::hasValidShopPanel()) {
+                weapons::observeShopPanelCount(fieldAddr);
             }
         }
         // Detect empty personal/garage slot "Пусто" (shared::func_9AC870 L487016 writes 0x187B491C & notifies!)
@@ -654,21 +802,45 @@ inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
     if ((fieldAddr % 4ULL) != 0) return;
     hooks_scooter::onFieldChangedScooter(fieldAddr);
 
-    // Track real UiCameraApp viewfinder visibility via UiCameraApp->f_30 (gamemodes L119897)
+    // UiCameraApp.f_30 is the viewfinder, not the lifetime of the camera session.
+    // Handles RAGE VM GC compaction by matching cameraAppTi when cameraAppPtr moved.
     const std::uint64_t camPtr = g_state.cameraAppPtr.load(std::memory_order_relaxed);
-    if (camPtr != 0 && fieldAddr == camPtr + 0x30ULL) {
+    const std::uint64_t camTi  = g_state.cameraAppTi.load(std::memory_order_relaxed);
+    // func_018D51 publishes progress=1.0, state=2 independently of viewfinder visibility.
+    if (camPtr && fieldAddr == camPtr + 0xB0ULL && g_state.diagnostics()) {
+        std::uint32_t state = 0;
+        float progress = 0.0f;
+        if (readVal(fieldAddr, state) && state == 2 && readVal(camPtr + 0xACULL, progress) && progress == 1.0f)
+            g_state.diagLog("[WAiNK Scanner] scan progress=100% (f_AC=1 f_B0=2)");
+    }
+    bool isCamF30 = (camPtr != 0 && fieldAddr == camPtr + 0x30ULL);
+    std::uint64_t resolvedCamPtr = camPtr;
+    if (!isCamF30 && camPtr != 0 && camTi != 0 && fieldAddr >= 0x10030ULL && (fieldAddr & 7ULL) == 0) {
+        std::uint64_t candTi = 0;
+        if (readVal(fieldAddr - 0x30ULL, candTi) && candTi == camTi) {
+            resolvedCamPtr = fieldAddr - 0x30ULL;
+            g_state.cameraAppPtr.store(resolvedCamPtr, std::memory_order_relaxed);
+            isCamF30 = true;
+        }
+    }
+    if (isCamF30) {
         std::uint8_t vis = 0;
-        if (readVal(fieldAddr, vis)) {
-            const bool open = (vis != 0);
-            if (g_state.cameraAppOpen.exchange(open, std::memory_order_relaxed) != open) {
-                char msg[128]{};
-                std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] UiCameraApp active=%d (f_30)", open ? 1 : 0);
-                g_state.diagLog(msg);
-                char ev[96]{};
-                std::snprintf(ev, sizeof(ev), R"({"screen":"camera","open":%s,"ptr":"0x%llX"})",
-                              open ? "true" : "false", static_cast<unsigned long long>(camPtr));
-                g_state.pushEvent("ws:ui:screen", ev);
-            }
+        if (!readVal(fieldAddr, vis)) return;
+        // gamemodes func_1BBE8E sets progress to 100 and hides f_30. Dropping the
+        // vehicle bypass here makes the next camera update call Method_7 before
+        // func_018D51 can commit the scan. Actual close is handled by unregister,
+        // shop entry or the Luau cancel/flag fallback.
+        if (vis == 0) {
+            if (g_state.cameraAppOpen.load(std::memory_order_relaxed))
+                g_state.diagLog("[WAiNK Scanner] scan result: viewfinder hidden, camera retained");
+            return;
+        }
+        if (!g_state.cameraAppOpen.exchange(true, std::memory_order_relaxed)) {
+            g_state.diagLog("[WAiNK Scanner] UiCameraApp active=1 (f_30)");
+            char ev[96]{};
+            std::snprintf(ev, sizeof(ev), R"({"screen":"camera","open":true,"ptr":"0x%llX"})",
+                          static_cast<unsigned long long>(resolvedCamPtr));
+            g_state.pushEvent("ws:ui:screen", ev);
         }
         return;
     }
@@ -682,6 +854,17 @@ inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
         std::uint64_t rowVal = 0;
         if (readVal(rowAddr + 0x08ULL, rowLbl) && readVal(rowAddr + 0x20ULL, rowVal) && rowVal != 0) {
             const bool inShopNow = g_state.shopMenuOpen.load(std::memory_order_relaxed);
+            if (!inShopNow && rowLbl == 0x8FD61782u) scannerSeatRow(rowAddr, rowVal);
+            if (!inShopNow && rowLbl == 0xD514BF5Eu && t_scannerSeats && rowVal == t_lastC7Loc) {
+                AcquireSRWLockExclusive(&g_state.lock);
+                if (scanner.seats == t_scannerSeats) {
+                    scanner.storage = rowAddr;
+                    scanner.capacity = rowVal;
+                    if (g_state.diagnostics()) scannerTrace.fetch_or(16u);
+                }
+                ReleaseSRWLockExclusive(&g_state.lock);
+                t_scannerSeats = 0;
+            }
             if (rowLbl == 0xD514BF5Eu && rowVal == t_lastC7Loc && t_lastC7Val > 0 && t_lastC7Val <= 99) {
                 if (inShopNow) {
                     AcquireSRWLockExclusive(&g_tracker.lock);
@@ -760,6 +943,7 @@ inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
         const std::uint64_t barAddr = fieldAddr - offsetof(StatBarData, targetVal);
         StatBarData bar{};
         if (readVal(barAddr, bar)) {
+            weapons::observeRow(barAddr, bar);
             const int idx = GameHash::statIndex(bar.labelHash);
             if (idx >= 0 && validStatBar(bar)) {
                 // Note: in Pay 'n' Spray (shared L247437), targetVal (+0x20) is written BEFORE value (+0x10)!
@@ -835,6 +1019,7 @@ inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
             ReleaseSRWLockExclusive(&g_tracker.lock);
             hooks_scooter::onBarTypeSeen(bar0Snap, candRc);
             if (verifiedPanel != 0) {
+                if (!g_state.shopMenuOpen.load() && isHudPanel(verifiedPanel)) liveHudPanel = verifiedPanel;
                 hooks_scooter::onLivePanelSeen(verifiedPanel);
             }
         }
@@ -901,7 +1086,7 @@ inline void onNotifyFieldChangedCore(std::uint64_t mgr, std::uint64_t fieldAddr,
         }
         ReleaseSRWLockExclusive(&g_tracker.lock);
 
-        if (justSnapshotted) {
+        if (justSnapshotted && g_state.diagnostics()) {
             char msg[192]{};
             std::snprintf(msg, sizeof(msg),
                           "[WAiNK Scanner] shop snapshot ready: bars=%d rc=0x%llX panel=0x%llX",
@@ -1059,7 +1244,7 @@ inline std::uint32_t queryVehicleTypeTag(const vise_host_api_v1* api, std::uint6
                     std::uint64_t rec = 0;
                     if (readVal(entry + 0x10ULL, rec) && isCanonicalAddr(rec, 8)) {
                         using FnGetModelTags = std::uint64_t (*)(std::uint64_t);
-                        const auto tagList = reinterpret_cast<FnGetModelTags>(imgBase + 0x001EC9A0ULL)(rec);
+                        const auto tagList = reinterpret_cast<FnGetModelTags>(imgBase + Rvas1021::kGetModelTags)(rec);
                         std::uint32_t tagCount = 0;
                         std::uint64_t tagsPtr = 0;
                         if (isCanonicalAddr(tagList, 0x10) &&
@@ -1152,8 +1337,8 @@ inline std::uint32_t queryVehicleShopLabelByModel(std::uint64_t modelHash64) {
 
     using FnGetModelFromItem = std::uint64_t (*)(std::uint32_t);
     using FnGetShopBits      = std::uint64_t (*)(std::uint64_t);
-    const auto fnModel = reinterpret_cast<FnGetModelFromItem>(imgBase + 0x04AAAD00ULL);
-    const auto fnBits  = reinterpret_cast<FnGetShopBits>(imgBase + 0x02A60F90ULL);
+    const auto fnModel = reinterpret_cast<FnGetModelFromItem>(imgBase + Rvas1021::kGetModelFromItemDirect);
+    const auto fnBits  = reinterpret_cast<FnGetShopBits>(imgBase + Rvas1021::kGetShopBits);
 
     for (std::uint32_t i = 0; i < count; ++i) {
         std::uint32_t off = 0;
@@ -1196,7 +1381,7 @@ inline std::uint32_t queryVehicleShopLabel(const vise_host_api_v1* api, std::uin
             if (readVal(catPtr + 0x14ULL, count) && readVal(catPtr + 0x18ULL, offsPtr) &&
                 count > 0 && count <= 4096 && isCanonicalAddr(offsPtr, static_cast<std::size_t>(count) * 4)) {
                 using FnGetShopBits = std::uint64_t (*)(std::uint64_t);
-                const auto fnBits = reinterpret_cast<FnGetShopBits>(imgBase + 0x02A60F90ULL);
+                const auto fnBits = reinterpret_cast<FnGetShopBits>(imgBase + Rvas1021::kGetShopBits);
                 for (std::uint32_t i = 0; i < count; ++i) {
                     std::uint32_t off = 0;
                     if (!readVal(offsPtr + static_cast<std::uint64_t>(i) * 4ULL, off) || off == 0) continue;
@@ -1261,36 +1446,9 @@ inline void queryVehicleYearAndSeats(const vise_host_api_v1* api, std::uint64_t 
         if (y >= 1900 && y <= 2099) year = y;
     }
 
-    vise_native_ctx_v1 sctx{};
-    sctx.size = sizeof(sctx);
-    sctx.arg_count = 1;
-    sctx.args[0] = modelHash64;
-    if (api->invoke_native(api->ctx, NativeHash::kVehGetModelSeats, &sctx) == VISE_OK &&
-        sctx.return_count >= 1) {
-        const auto s = static_cast<std::int32_t>(sctx.returns[0]);
-        if (s > 0 && s <= 20) seats = s;
-    }
-
-    // Fallback: if streamed layout seat byte [layout+0x845] was 0, query seat layout meta directly (0x00BF810 -> 0x53051B0)!
-    if (seats <= 0) {
-        const std::uint64_t imgBase = ws::hooks_scooter::g_imageBase.load(std::memory_order_acquire);
-        if (imgBase != 0) {
-            using FnGetModelInfo = std::uint64_t (*)(std::uint64_t, std::uint32_t, std::uint32_t);
-            using FnGetSeatMeta  = std::uint64_t (*)(std::uint32_t);
-            const auto mi = reinterpret_cast<FnGetModelInfo>(imgBase + 0x000BF810ULL)(modelHash64, 0u, 0u);
-            std::uint8_t mtype = 0;
-            if (isCanonicalAddr(mi, 0x284) && readVal(mi + 0x99ULL, mtype) && (mtype & 7u) == 5u) {
-                std::uint32_t seatHash = 0;
-                if (readVal(mi + 0x280ULL, seatHash) && seatHash != 0) {
-                    const auto meta = reinterpret_cast<FnGetSeatMeta>(imgBase + 0x053051B0ULL)(seatHash);
-                    std::int32_t ms = 0;
-                    if (isCanonicalAddr(meta, 0x30) && readVal(meta + 0x2CULL, ms) && ms > 0 && ms <= 20) {
-                        seats = ms;
-                    }
-                }
-            }
-        }
-    }
+    seats = vehicle_seats::fromModel(hooks_scooter::g_imageBase.load(std::memory_order_acquire),modelHash64);
+    // Verified COMET7 / Comet S2 cabin, even when streaming has no seat table yet.
+    if (!seats && modelHash64 == 0xF061C09618DF81F2ULL) seats = 2;
 }
 
 struct DetailRowAudit {
@@ -1360,7 +1518,6 @@ inline DetailRowAudit updateDetailPageRows(const vise_host_api_v1* api, const Sh
 
     // Query fresh native vehicle metadata directly from engine tables (zero entity spawning needed)
     out.year = cmd.year;
-    out.seats = cmd.seats;
     queryVehicleYearAndSeats(api, cmd.modelHash64, out.year, out.seats);
 
     bool isMilitary = false;
@@ -1462,7 +1619,7 @@ inline DetailRowAudit updateDetailPageRows(const vise_host_api_v1* api, const Sh
 
 // Called on script tick thread: apply selected stored vehicle stats directly into the
 // bottom-right native stat_info_panel (shop_controller_menu->f_108) on tab 0x79EE712B.
-// Works consistently across ALL 3 R3 pages (Stats, Details, and Collapsed)!
+// Keep both visible pages (Stats and Details) in sync.
 inline bool applyStoragePanel(const vise_host_api_v1* api, const PanelApplyCmd& cmd) {
     if (!api || !g_state.shopMenuOpen.load(std::memory_order_relaxed))
         return false;
@@ -1623,7 +1780,7 @@ inline bool applyStoragePanel(const vise_host_api_v1* api, const PanelApplyCmd& 
         notifyFieldViaHost(api, snap.rcAddr + offsetof(RacingClassData, secondaryDeltaLoc));
     }
 
-    {
+    if (g_state.diagnostics()) {
         char msg[256]{};
         std::snprintf(msg, sizeof(msg),
                       "[WAiNK Scanner] applyStoragePanel OK: model=0x%016llX item=0x%08X b0=%.1f rd=%d off=%d details=%d yr=%d st=%d tp=0x%08X sp=0x%08X",

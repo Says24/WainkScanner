@@ -25,6 +25,9 @@ inline void onDbUnregister(const std::uint64_t* ptrRef);
 inline void onNotifyByHash(Call* c);
 inline void onVehModelFromItem(Call* c);
 inline void onVehItemVariant(Call* c);
+inline void onClipByGuid(Call* c);
+inline void onWeaponEquipped(Call* c);
+inline void onWeaponAmmoItem(Call* c);
 
 inline HookSlot slots[] = {
     {"DATABINDING::_REGISTER_OBJECT (inner)", Rvas1021::kDatabindingRegisterObj, Rvas1021::kPrologueDatabindingRegisterObj, reinterpret_cast<void*>(onDbRegister)},
@@ -32,7 +35,31 @@ inline HookSlot slots[] = {
     {"UIEVENTS::_NOTIFY_FIELD_CHANGED_BY_HASH", Rvas1021::kUiEventsNotifyFieldChangedHash, Rvas1021::kPrologueUiEventsNotifyFieldChangedHash, reinterpret_cast<void*>(onNotifyByHash)},
     {"VEHICLE::_GET_VEHICLE_MODEL_FROM_ITEM", Rvas1021::kVehGetModelFromItem, Rvas1021::kPrologueVehGetModelFromItem, reinterpret_cast<void*>(onVehModelFromItem)},
     {"VEHICLE::_GET_ITEM_VARIANT", Rvas1021::kVehGetItemVariant, Rvas1021::kPrologueVehGetItemVariant, reinterpret_cast<void*>(onVehItemVariant)},
+    {"WEAPON::_GET_MAX_AMMO_IN_CLIP_BY_GUID", Rvas1021::kClipByGuid, Rvas1021::kPrologueClipByGuid, reinterpret_cast<void*>(onClipByGuid)},
+    {"INVENTORY::_INVENTORY_IS_WEAPON_ITEM_EQUIPPED", Rvas1021::kWeaponEquipped, Rvas1021::kPrologueWeaponEquipped, reinterpret_cast<void*>(onWeaponEquipped)},
+    {"WEAPON::_GET_DEFAULT_AMMO_ITEM_FOR_WEAPON", Rvas1021::kWeaponAmmoItem, Rvas1021::kPrologueWeaponAmmoItem, reinterpret_cast<void*>(onWeaponAmmoItem)},
 };
+
+inline void onWeaponAmmoItem(Call* c) {
+    reinterpret_cast<Handler>(slots[7].original)(c);
+    if (!c || c->flags < 0 || !c->args || weapons::querying || !weapons::configured.load(std::memory_order_relaxed)) return;
+    if (!weapons::isUiActive()) return;
+    weapons::observeModel(static_cast<std::uint32_t>(c->args[0]));
+}
+
+inline void onWeaponEquipped(Call* c) {
+    reinterpret_cast<Handler>(slots[6].original)(c);
+    if (!c || c->flags < 0 || !c->args || !c->result || weapons::querying) return;
+    if (!weapons::isUiActive()) return;
+    weapons::observeEquipped(c->args[1], c->result[0] != 0);
+}
+
+inline void onClipByGuid(Call* c) {
+    reinterpret_cast<Handler>(slots[5].original)(c);
+    if (!c || c->flags < 0 || !c->args || !c->result || weapons::querying) return;
+    if (!weapons::isUiActive()) return;
+    weapons::observeClip(c->args[1], static_cast<int>(c->result[0]), static_cast<std::uint32_t>(c->args[0]));
+}
 
 // Same-frame correlation state for Pay 'n' Spray shop_controller_menu focus (tab 0x79EE712B "На хранении").
 struct ListTracker {
@@ -63,10 +90,12 @@ inline void emitScreen(const char* screen, bool open, std::uint64_t ptr) {
     std::snprintf(buf, sizeof(buf), R"({"screen":"%s","open":%s,"ptr":"0x%llX"})",
                   screen, open ? "true" : "false", static_cast<unsigned long long>(ptr));
     g_state.pushEvent("ws:ui:screen", buf);
-    char msg[128]{};
-    std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] screen %s=%d ptr=0x%llX",
-                  screen, open ? 1 : 0, static_cast<unsigned long long>(ptr));
-    g_state.diagLog(msg);
+    if (g_state.diagnostics()) {
+        char msg[128]{};
+        std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] screen %s=%d ptr=0x%llX",
+                      screen, open ? 1 : 0, static_cast<unsigned long long>(ptr));
+        g_state.diagLog(msg);
+    }
 }
 
 inline std::atomic<std::uint64_t> g_shopMenuTi{0};
@@ -78,20 +107,39 @@ inline void onDbRegister(std::uint32_t hash, const std::uint64_t* ptrRef) {
         // ptr loaded safely
     }
     hooks_scooter::onDbRegister(hash, ptr);
+    if (hash == hooks_scooter::kHashHudProvider) {
+        hooks_panel::clearScanner();
+        const auto panel = hooks_scooter::safeQword(ptr + 0x18);
+        if (hooks_panel::isHudPanel(panel)) hooks_panel::liveHudPanel = panel;
+    }
+    if (hash == GameHash::kQuickSelect) weapons::bindWheel(ptr);
 
     if (hash == GameHash::kUiCameraApp) {
+        std::uint64_t camTi = 0;
+        if (isCanonicalAddr(ptr, 8) && readVal(ptr, camTi) && camTi != 0) {
+            g_state.cameraAppTi.store(camTi, std::memory_order_relaxed);
+        }
         g_state.cameraAppPtr.store(ptr, std::memory_order_relaxed);
         g_state.cameraAppOpen.store(false, std::memory_order_relaxed);
-        char msg[128]{};
-        std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] UiCameraApp singleton ptr=0x%llX",
-                      static_cast<unsigned long long>(ptr));
-        g_state.diagLog(msg);
+        if (g_state.diagnostics()) {
+            char msg[128]{};
+            std::snprintf(msg, sizeof(msg), "[WAiNK Scanner] UiCameraApp singleton ptr=0x%llX",
+                          static_cast<unsigned long long>(ptr));
+            g_state.diagLog(msg);
+        }
     } else if (hash == GameHash::kShopControllerMenu) {
+        hooks_panel::clearScanner();
         std::uint64_t shopTi = 0;
         if (isCanonicalAddr(ptr, 8) && readVal(ptr, shopTi) && shopTi != 0) {
             g_shopMenuTi.store(shopTi, std::memory_order_relaxed);
+            weapons::menuType=shopTi;
+            weapons::panelDistance=0;
         }
         g_state.shopMenuOpen.store(true, std::memory_order_relaxed);
+        if (g_state.cameraAppOpen.exchange(false, std::memory_order_relaxed)) {
+            g_state.incarScanIntent.store(false, std::memory_order_relaxed);
+            emitScreen("camera", false, 0);
+        }
         g_state.inStorageTab.store(false, std::memory_order_relaxed);
         g_state.shopCurVehItem.store(0, std::memory_order_relaxed);
         g_state.shopMenuPtr.store(ptr, std::memory_order_relaxed);
@@ -102,15 +150,19 @@ inline void onDbRegister(std::uint32_t hash, const std::uint64_t* ptrRef) {
         std::uint64_t panelPtr = 0;
         if (isCanonicalAddr(ptr, 0x110) && readVal(ptr + 0x108, panelPtr) && isCanonicalAddr(panelPtr, 0xF8)) {
             g_state.shopStatPanelPtr.store(panelPtr, std::memory_order_relaxed);
+            weapons::bindShopPanel(panelPtr);
+            if (panelPtr>ptr && panelPtr-ptr<0x1000) weapons::panelDistance=panelPtr-ptr;
         }
         hooks_panel::clearShopSnapshot();
         emitScreen("shop", true, ptr);
-        char smsg[192]{};
-        std::snprintf(smsg, sizeof(smsg), "[WAiNK Scanner] shop ptrs: menu=0x%llX list=0x%llX panel=0x%llX",
-                      static_cast<unsigned long long>(ptr),
-                      static_cast<unsigned long long>(listPtr),
-                      static_cast<unsigned long long>(panelPtr));
-        g_state.diagLog(smsg);
+        if (g_state.diagnostics()) {
+            char smsg[192]{};
+            std::snprintf(smsg, sizeof(smsg), "[WAiNK Scanner] shop ptrs: menu=0x%llX list=0x%llX panel=0x%llX",
+                          static_cast<unsigned long long>(ptr),
+                          static_cast<unsigned long long>(listPtr),
+                          static_cast<unsigned long long>(panelPtr));
+            g_state.diagLog(smsg);
+        }
     }
 }
 
@@ -118,21 +170,38 @@ inline void onDbUnregister(const std::uint64_t* ptrRef) {
     std::uint64_t ptr = 0;
     if (ptrRef && readable(reinterpret_cast<std::uintptr_t>(ptrRef), &ptr, sizeof(ptr)) && ptr != 0) {
         hooks_scooter::onDbUnregister(ptr);
+        weapons::unbindWheel(ptr);
         std::uint64_t ptrTi = 0;
         if (isCanonicalAddr(ptr, 8)) readVal(ptr, ptrTi);
+        if (ptrTi && ptrTi == hooks_scooter::g_hudProviderTi.load()) hooks_panel::clearScanner();
         const std::uint64_t shopTi = g_shopMenuTi.load(std::memory_order_relaxed);
         const bool isShop = (ptr == g_state.shopMenuPtr.load(std::memory_order_relaxed)) ||
                             (g_state.shopMenuOpen.load(std::memory_order_relaxed) && shopTi != 0 && ptrTi == shopTi);
-        if (ptr == g_state.cameraAppPtr.load(std::memory_order_relaxed)) {
-            g_state.cameraAppOpen.store(false, std::memory_order_relaxed);
-            g_state.cameraAppPtr.store(0, std::memory_order_relaxed);
-            emitScreen("camera", false, 0);
+        const std::uint64_t camTi = g_state.cameraAppTi.load(std::memory_order_relaxed);
+        const bool camOpen = g_state.cameraAppOpen.load(std::memory_order_relaxed);
+        const bool isCameraObj = (ptr == g_state.cameraAppPtr.load(std::memory_order_relaxed)) ||
+                                 (camTi != 0 && ptrTi == camTi &&
+                                  (camOpen || g_state.cameraAppPtr.load(std::memory_order_relaxed) != 0));
+        std::uint32_t objHashAtC = 0;
+        const bool isCellCamWrapper = !isShop && !isCameraObj && camOpen &&
+                                      isCanonicalAddr(ptr, 0x10) &&
+                                      readVal(ptr + 0x0CULL, objHashAtC) &&
+                                      objHashAtC == GameHash::kCellphoneCamera;
+        if (isCameraObj || isCellCamWrapper) {
+            if (isCameraObj) {
+                g_state.cameraAppPtr.store(0, std::memory_order_relaxed);
+            }
+            if (g_state.cameraAppOpen.exchange(false, std::memory_order_relaxed)) {
+                g_state.incarScanIntent.store(false, std::memory_order_relaxed);
+                emitScreen("camera", false, 0);
+            }
         } else if (isShop) {
             g_state.shopMenuOpen.store(false, std::memory_order_relaxed);
             g_state.inStorageTab.store(false, std::memory_order_relaxed);
             g_state.shopMenuPtr.store(0, std::memory_order_relaxed);
             g_state.shopListPanelPtr.store(0, std::memory_order_relaxed);
             g_state.shopStatPanelPtr.store(0, std::memory_order_relaxed);
+            weapons::bindShopPanel(0);
             g_state.shopCurVehItem.store(0, std::memory_order_relaxed);
             g_state.shopFocusArmTick.store(0, std::memory_order_relaxed);
             hooks_panel::clearShopSnapshot();
@@ -147,30 +216,31 @@ inline void onNotifyByHash(Call* c) {
     reinterpret_cast<Handler>(slots[2].original)(c);
     if (!c || c->flags < 0 || !c->args) return;
     const std::uint32_t objHash = static_cast<std::uint32_t>(c->args[0]);
+    if (objHash == GameHash::kQuickSelect) weapons::wheelField(c->args[1]);
     if (objHash != GameHash::kShopControllerMenu) return;
 
     const std::uint64_t fieldAddr = c->args[1];
+    // shared::func_82CEE0 also sends +0x100 (panel visibility) on the same
+    // channel. It identifies the relocated menu, never a new focus index.
+    const auto shopTi = g_shopMenuTi.load(std::memory_order_relaxed);
+    if (!shopTi || fieldAddr < 0x100E0ULL) return;
+    const bool visibility=fieldAddr>=0x10100ULL &&
+        weapons::field<std::uint64_t>(fieldAddr-0x100,0)==shopTi;
+    const auto candShop = fieldAddr - (visibility ? 0x100ULL : 0xE0ULL);
+    if (weapons::field<std::uint64_t>(candShop, 0) != shopTi ||
+        (visibility && !g_state.shopMenuOpen.load())) return;
     std::int32_t focusIdx = -1;
-    if (isCanonicalAddr(fieldAddr, 4)) {
-        readVal(fieldAddr, focusIdx);
-        if (!g_state.shopMenuOpen.exchange(true, std::memory_order_relaxed)) {
-            emitScreen("shop", true, fieldAddr >= 0x100E0ULL ? (fieldAddr - 0xE0ULL) : 0ULL);
-        }
-        if (fieldAddr >= 0x100E0ULL) {
-            const std::uint64_t candShop = fieldAddr - 0xE0ULL;
-            std::uint64_t listPtr = 0;
-            if (isCanonicalAddr(candShop, 0x100) && readVal(candShop + 0xF8, listPtr) &&
-                isCanonicalAddr(listPtr, 0xF0)) {
-                g_state.shopListPanelPtr.store(listPtr, std::memory_order_relaxed);
-            }
-            std::uint64_t panelPtr = 0;
-            if (isCanonicalAddr(candShop, 0x110) && readVal(candShop + 0x108, panelPtr) &&
-                isCanonicalAddr(panelPtr, 0xF8)) {
-                g_state.shopMenuPtr.store(candShop, std::memory_order_relaxed);
-                g_state.shopStatPanelPtr.store(panelPtr, std::memory_order_relaxed);
-            }
-        }
-    }
+    if (!readVal(fieldAddr, focusIdx)) return;
+    const auto listPtr = weapons::field<std::uint64_t>(candShop, 0xF8);
+    const auto panelPtr = weapons::field<std::uint64_t>(candShop, 0x108);
+    if (!isCanonicalAddr(panelPtr, 0xF8)) return;
+    g_state.shopMenuPtr.store(candShop, std::memory_order_relaxed);
+    g_state.shopListPanelPtr.store(isCanonicalAddr(listPtr, 0xF0) ? listPtr : 0, std::memory_order_relaxed);
+    g_state.shopStatPanelPtr.store(panelPtr, std::memory_order_relaxed);
+    weapons::bindShopPanel(panelPtr);
+    if (visibility) return;
+    if (!g_state.shopMenuOpen.exchange(true, std::memory_order_relaxed))
+        emitScreen("shop", true, candShop);
 
     AcquireSRWLockExclusive(&g_lists.lock);
     g_lists.shopFocusArmed = true;
@@ -178,6 +248,7 @@ inline void onNotifyByHash(Call* c) {
     g_lists.shopFocusIdx = focusIdx;
     g_lists.shopFocusTick = GetTickCount64();
     ReleaseSRWLockExclusive(&g_lists.lock);
+    weapons::onShopFocusChange(false);
 }
 
 // Called on script tick to finalize a shop focus change that did NOT hit a stored vehicle
@@ -339,11 +410,13 @@ inline void onVehModelFromItem(Call* c) {
                       idx, itemHash, static_cast<unsigned long long>(model),
                       g_state.shopStatPanelPtr.load(std::memory_order_relaxed) != 0 ? "true" : "false");
         g_state.pushEvent("ws:ui:shop_focus", buf);
-        char msg[160]{};
-        std::snprintf(msg, sizeof(msg),
-                      "[WAiNK Scanner] storage focus (model): idx=%d item=0x%08X model=0x%016llX",
-                      idx, itemHash, static_cast<unsigned long long>(model));
-        g_state.diagLog(msg);
+        if (g_state.diagnostics()) {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          "[WAiNK Scanner] storage focus (model): idx=%d item=0x%08X model=0x%016llX",
+                          idx, itemHash, static_cast<unsigned long long>(model));
+            g_state.diagLog(msg);
+        }
     }
 }
 
@@ -383,7 +456,7 @@ inline void processDbQuery(const vise_host_api_v1* api) {
     }
 
     if (okRoad || okOff) {
-        auto clamp10 = [](float v) { return v < 0.0f ? 0.0f : (v > 10.0f ? 10.0f : v); };
+        auto clamp10 = [](float v) { return (!std::isfinite(v) || v < 0.0f) ? 0.0f : (v > 10.0f ? 10.0f : v); };
         const float s  = clamp10(roadF[1] / 100.0f);
         const float a  = clamp10(roadF[3] / 100.0f);
         const float hr = clamp10(roadF[2] / 100.0f);

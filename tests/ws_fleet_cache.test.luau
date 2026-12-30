@@ -74,3 +74,38 @@ T.test("persists trunk storage capacity per vehicle model across reload", functi
     FleetCache.clear()
     T.equal(FleetCache.get_storage_cap(akane_hash), 0)
 end)
+
+T.test("a reused ID or another owned car must not supply a different car's tuning", function()
+    FleetCache.clear()
+    local model = vise.mm3_64("akane")
+    FleetCache.record_tuned(model, 72, {6, 6, 6, 6, 6}, 600, 580, false)
+    T.equal(FleetCache.resolve(vise.mm3_64("elegy"), 72, nil).source, "STOCK")
+    T.equal(FleetCache.resolve(model, 73, nil).source, "STOCK")
+    T.equal(FleetCache.resolve(model, 72, nil).source, "TUNED")
+    T.equal(FleetCache.resolve(model, nil, nil).source, "TUNED")
+    FleetCache.clear()
+end)
+
+T.test("an unowned street car must never overwrite an owned car's tuned stats", function()
+    FleetCache.clear()
+    local model = vise.mm3_64("akane")
+    T.equal(FleetCache.record_tuned(model, 88, { 8.5, 9.0, 7.5, 6.0, 5.5 }, 720, 490, true), true)
+    -- Street car of the same model (owned_id = 0) must not clobber the owned car in by_model
+    T.equal(FleetCache.record_tuned(model, 0, { 4.3, 5.0, 3.5, 4.3, 3.0 }, 431, 296, false), false)
+    local by_m = FleetCache.resolve(model, nil, nil)
+    T.truthy(by_m ~= nil)
+    if by_m then
+        T.equal(by_m.source, "TUNED")
+        T.equal(by_m.road, 720)
+        T.equal(by_m.has_boost, true)
+    end
+    -- Reload from storage and verify the owned record stays authoritative
+    FleetCache.save()
+    FleetCache.load()
+    local reloaded = FleetCache.resolve(model, nil, nil)
+    T.truthy(reloaded ~= nil)
+    if reloaded then
+        T.equal(reloaded.road, 720)
+    end
+    FleetCache.clear()
+end)

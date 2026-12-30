@@ -1,13 +1,9 @@
--- WAiNK Scanner - main Luau entry point for GTA VI (1.0.2.1, VISE 0.9.7+).
--- Features:
---   1. Native 3-page WAiNK stats unlocked immediately without sitting in the vehicle.
---   2. WAiNK usable inside vehicles (Up + RB or phone icon) with automatic handbrake suppression.
---   3. Native green/red comparison on both the 5 stat bars and bottom Road/Off-Road rating vs last active vehicle.
---   4. Pay 'n' Spray "Stored Vehicles" (0x79EE712B) updates the native stat_info_panel across all 3 pages
---      and caches tuned stats & trunk storage capacity to disk.
+-- WAiNK Scanner - main Luau entry point for GTA VI (1.0.2.1, VISE).
+-- VISE settings, vehicle cache and event bridge for native vehicle and weapon panels.
 --!strict
 
 local Constants = require("ws_constants")
+local Hotel = require("ws_hotel")
 local ConfigMod = require("ws_config")
 local FleetCache = require("ws_fleet_cache")
 local Baseline = require("ws_baseline")
@@ -22,7 +18,7 @@ Baseline.load()
 
 local core_ready = false
 local hooks_count = 0
-local hooks_total = 16
+local hooks_total = 36
 local config_dirty = true
 local clear_cache_pending = false
 local ping_timer = 0.0
@@ -55,6 +51,9 @@ end
 if type(vise.events) == "table" and type(vise.events.on) == "function" then
     vise.events.on("ws:core:ready", function(payload: any)
         core_ready = true
+        if type(payload) == "table" and payload.version ~= Constants.VERSION then
+            log_info("Version mismatch. Replace both the plugin and scripts from the same ZIP.")
+        end
         if type(payload) == "table" and type(payload.hooks) == "number" then
             hooks_count = math.floor(payload.hooks)
         end
@@ -66,16 +65,17 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
         log_info(string.format("C++ core connected (hooks=%d/%d)", hooks_count, hooks_total))
     end)
 
+
     vise.events.on("ws:ui:screen", function(payload: any)
         StorageTab.on_screen_event(payload)
-        if cfg.debug_log and type(payload) == "table" then
+        if Constants.DEVELOPMENT and cfg.debug_log and type(payload) == "table" then
             log_info(string.format("screen=%s open=%s", tostring(payload.screen), tostring(payload.open)))
         end
     end)
 
     vise.events.on("ws:ui:shop_focus", function(payload: any)
         StorageTab.on_shop_focus_event(payload)
-        if cfg.debug_log and type(payload) == "table" then
+        if Constants.DEVELOPMENT and cfg.debug_log and type(payload) == "table" then
             log_info(string.format("shop_focus storage=%s idx=%s item=%s model=%s",
                 tostring(payload.tabStorage), tostring(payload.focusIdx), tostring(payload.itemHash), tostring(payload.modelHex)))
         end
@@ -110,9 +110,7 @@ if type(vise.events) == "table" and type(vise.events.on) == "function" then
         end
     end)
 
-    vise.events.on("ws:incar:hit", function(payload: any)
-        InCar.on_probe_hit(payload)
-    end)
+    vise.events.on("ws:hotel:focus", Hotel.on_focus)
 
     vise.events.on("ws:ui:scooter_focus", function(payload: any)
         if type(payload) ~= "table" then
@@ -147,6 +145,7 @@ end
 -- Clean up custom text hashes and flush caches on unload/reload
 if type(vise.on_unload) == "function" then
     vise.on_unload(function(reason: string)
+        InCar.release_handbrake()
         ConfigMod.save(cfg)
         FleetCache.save()
         if reason ~= "shutdown" and vise.native.available() then
@@ -189,13 +188,6 @@ vise.on_tick(function(dt: number)
     StorageTab.tick(cfg, dt)
     InCar.tick(dt, cfg, StorageTab.is_camera_open(), StorageTab.is_shop_open(), StorageTab.clear_camera_open)
 end)
-
--- Overlay render callbacks (ZERO native calls!)
-if type(vise.ui) == "table" and type(vise.ui.on_hud) == "function" then
-    vise.ui.on_hud(function()
-        Overlay.draw_hud(cfg, InCar.get_hud())
-    end)
-end
 
 if type(vise.ui) == "table" and type(vise.ui.on_menu) == "function" then
     local actions: Overlay.MenuActions = {

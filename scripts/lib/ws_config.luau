@@ -6,9 +6,12 @@ export type Config = {
     unlock_waink_stats: boolean,
     allow_in_vehicle: boolean,
     incar_trigger: string, -- "combo" (Up+RB only) | "hold_up" (Hold Up or Up+RB) | "phone_only"
-    use_incar_fallback: boolean,
     compare_racing_class: boolean,
     compare_stat_bars: boolean,
+    weapon_wheel: boolean,
+    weapon_catalog: boolean,
+    weapon_header: boolean,
+    weapon_mag: boolean,
     storage_tab_switch: boolean,
     show_idle_vehicle_meters: boolean,
     scan_range_m: number,
@@ -16,7 +19,9 @@ export type Config = {
     debug_log: boolean,
 }
 
-local STORAGE_KEY = "ws_config_v1"
+local Constants = require("ws_constants")
+local PUBLIC_KEY = "ws_config_v1"
+local STORAGE_KEY = if Constants.DEVELOPMENT then "ws_config_dev_v1" else PUBLIC_KEY
 
 local M = {}
 
@@ -26,9 +31,12 @@ function M.defaults(): Config
         unlock_waink_stats = true,
         allow_in_vehicle = true,
         incar_trigger = "combo",
-        use_incar_fallback = false,
         compare_racing_class = true,
         compare_stat_bars = true,
+        weapon_wheel = true,
+        weapon_catalog = true,
+        weapon_header = true,
+        weapon_mag = true,
         storage_tab_switch = true,
         show_idle_vehicle_meters = true,
         scan_range_m = 65,
@@ -70,14 +78,17 @@ function M.sanitize(raw: any): Config
         unlock_waink_stats = as_bool(raw.unlock_waink_stats, d.unlock_waink_stats),
         allow_in_vehicle = as_bool(raw.allow_in_vehicle, d.allow_in_vehicle),
         incar_trigger = trig,
-        use_incar_fallback = as_bool(raw.use_incar_fallback, d.use_incar_fallback),
         compare_racing_class = as_bool(raw.compare_racing_class, d.compare_racing_class),
         compare_stat_bars = as_bool(raw.compare_stat_bars, d.compare_stat_bars),
+        weapon_wheel = as_bool(raw.weapon_wheel, d.weapon_wheel),
+        weapon_catalog = as_bool(raw.weapon_catalog, d.weapon_catalog),
+        weapon_header = as_bool(raw.weapon_header, d.weapon_header),
+        weapon_mag = as_bool(raw.weapon_mag, d.weapon_mag),
         storage_tab_switch = as_bool(raw.storage_tab_switch, d.storage_tab_switch),
         show_idle_vehicle_meters = as_bool(raw.show_idle_vehicle_meters, d.show_idle_vehicle_meters),
         scan_range_m = clamp_range(raw.scan_range_m, d.scan_range_m),
         lang = lang,
-        debug_log = as_bool(raw.debug_log, d.debug_log),
+        debug_log = Constants.DEVELOPMENT and as_bool(raw.debug_log, d.debug_log),
     }
 end
 
@@ -86,6 +97,9 @@ function M.load(): Config
         return M.defaults()
     end
     local ok, stored = pcall(vise.storage.get, STORAGE_KEY)
+    if Constants.DEVELOPMENT and ok and type(stored) ~= "table" then
+        ok, stored = pcall(vise.storage.get, PUBLIC_KEY)
+    end
     if not ok then
         return M.defaults()
     end
@@ -104,13 +118,20 @@ end
 function M.to_core_payload(cfg: Config): { [string]: any }
     local on = cfg.enabled
     return {
+        enabled = on,
+        hotelEnabled = on,
+        weaponProbe = on,
+        weaponWheel = on and cfg.weapon_wheel,
+        weaponCatalog = on and cfg.weapon_catalog,
+        weaponHeader = on and cfg.weapon_header,
+        weaponMag = on and cfg.weapon_mag,
         unlockWainkStats = on and cfg.unlock_waink_stats,
         allowInVehicle = on and cfg.allow_in_vehicle,
         compareRacingClass = on and cfg.compare_racing_class,
         compareStatBars = on and cfg.compare_stat_bars,
         storageTabSwitch = on and cfg.storage_tab_switch,
         showIdleVehicleMeters = on and cfg.show_idle_vehicle_meters,
-        debugLog = cfg.debug_log,
+        debugLog = Constants.DEVELOPMENT and cfg.debug_log,
     }
 end
 

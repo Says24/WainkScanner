@@ -28,6 +28,7 @@ local STORAGE_KEY = "ws_fleet_cache_v1"
 local STORAGE_CAPS_KEY = "ws_storage_caps_v1"
 local TYPE_TAGS_KEY = "ws_type_tags_v1"
 local MAX_ENTRIES = 48
+local MAX_OWNED_ENTRIES = 128
 
 local M = {}
 
@@ -67,19 +68,27 @@ local function prune_if_needed()
     for k, rec in pairs(by_model) do
         table.insert(keys, { key = k, seq = rec.updated_seq })
     end
-    if #keys <= MAX_ENTRIES then
-        return
+    if #keys > MAX_ENTRIES then
+        table.sort(keys, function(a, b)
+            return a.seq < b.seq
+        end)
+        local remove_n = #keys - MAX_ENTRIES
+        for i = 1, remove_n do
+            by_model[keys[i].key] = nil
+        end
     end
-    table.sort(keys, function(a, b)
-        return a.seq < b.seq
-    end)
-    local remove_n = #keys - MAX_ENTRIES
-    for i = 1, remove_n do
-        local k = keys[i].key
-        local rec = by_model[k]
-        by_model[k] = nil
-        if rec and rec.owned_id > 0 then
-            by_owned[tostring(rec.owned_id)] = nil
+
+    local owned_keys: { { key: string, seq: number } } = {}
+    for k, rec in pairs(by_owned) do
+        table.insert(owned_keys, { key = k, seq = rec.updated_seq })
+    end
+    if #owned_keys > MAX_OWNED_ENTRIES then
+        table.sort(owned_keys, function(a, b)
+            return a.seq < b.seq
+        end)
+        local remove_n = #owned_keys - MAX_OWNED_ENTRIES
+        for i = 1, remove_n do
+            by_owned[owned_keys[i].key] = nil
         end
     end
 end
@@ -116,7 +125,9 @@ function M.load()
                         has_boost = item.bs == true,
                         updated_seq = seq,
                     }
-                    by_model[mhex] = rec
+                    if oid > 0 or not by_model[mhex] or by_model[mhex].owned_id == 0 then
+                        by_model[mhex] = rec
+                    end
                     if oid > 0 then
                         by_owned[tostring(oid)] = rec
                     end
@@ -160,7 +171,9 @@ function M.save(): boolean
     if dirty then
         prune_if_needed()
         local list: { any } = {}
-        for _, rec in pairs(by_model) do
+        local saved_refs: { [CachedVehicle]: boolean } = {}
+        for _, rec in pairs(by_owned) do
+            saved_refs[rec] = true
             table.insert(list, {
                 m = rec.model_hex,
                 id = rec.owned_id,
@@ -169,6 +182,18 @@ function M.save(): boolean
                 o = rec.offroad,
                 bs = rec.has_boost,
             })
+        end
+        for _, rec in pairs(by_model) do
+            if not saved_refs[rec] then
+                table.insert(list, {
+                    m = rec.model_hex,
+                    id = rec.owned_id,
+                    b = rec.bars,
+                    r = rec.road,
+                    o = rec.offroad,
+                    bs = rec.has_boost,
+                })
+            end
         end
         local ok, res = pcall(vise.storage.set, STORAGE_KEY, list)
         if ok and res == true then
@@ -277,8 +302,12 @@ function M.record_tuned(model_hash: any, owned_id: number?, bars: { number }, ro
         return false
     end
     local oid = if type(owned_id) == "number" and owned_id > 0 then math.floor(owned_id) else 0
+    -- Never let an unowned street vehicle overwrite a cached owned car's tuned stats for this model.
+    if oid == 0 and by_model[mhex] and by_model[mhex].owned_id > 0 then
+        return false
+    end
     local prev = if oid > 0 then by_owned[tostring(oid)] else by_model[mhex]
-    if prev and prev.road == rr and prev.offroad == ro and prev.has_boost == (has_boost == true)
+    if prev and prev.model_hex == mhex and prev.road == rr and prev.offroad == ro and prev.has_boost == (has_boost == true)
         and prev.bars[1] == clean_bars[1] and prev.bars[2] == clean_bars[2]
         and prev.bars[3] == clean_bars[3] and prev.bars[4] == clean_bars[4]
         and prev.bars[5] == clean_bars[5] then
@@ -306,7 +335,7 @@ end
 function M.record_runtime_stock(model_hash: any, bars: { number }, road: number, offroad: number)
     local mhex = StatsMath.normalize_model_hex(model_hash)
     local clean_bars = valid_bars(bars)
-    if not mhex or not clean_bars then
+    if not mhex or not clean_bars or (road <= 0 and offroad <= 0) then
         return
     end
     runtime_stock[mhex] = {
@@ -329,7 +358,7 @@ function M.lookup_stock(model_hash: any): VehicleDb.VehicleStatsRecord?
 end
 
 -- Cascade resolver: LIVE -> TUNED (Fleet Cache) -> STOCK (DB / engine query).
-function M.resolve(model_hash: any, owned_id: number?, live_override: { bars: { number }, road: number, offroad: number, has_boost: boolean? }?): ResolvedStats?
+local function resolve(model_hash: any, owned_id: number?, live_override: { bars: { number }, road: number, offroad: number, has_boost: boolean? }?, strict: boolean): ResolvedStats?
     local mhex = StatsMath.normalize_model_hex(model_hash)
     if not mhex then
         return nil
@@ -351,9 +380,9 @@ function M.resolve(model_hash: any, owned_id: number?, live_override: { bars: { 
 
     local oid = if type(owned_id) == "number" and owned_id > 0 then math.floor(owned_id) else 0
     local cached = if oid > 0 then by_owned[tostring(oid)] else nil
-    if not cached then
-        cached = by_model[mhex]
-    end
+    -- With a known ID, only the matching model and instance are safe.
+    if cached and cached.model_hex ~= mhex then cached = nil end
+    if not strict and oid == 0 then cached = by_model[mhex] end
     if cached then
         return {
             source = "TUNED",
@@ -378,6 +407,14 @@ function M.resolve(model_hash: any, owned_id: number?, live_override: { bars: { 
     end
 
     return nil
+end
+
+function M.resolve(model_hash: any, owned_id: number?, live_override: { bars: { number }, road: number, offroad: number, has_boost: boolean? }?): ResolvedStats?
+    return resolve(model_hash, owned_id, live_override, false)
+end
+
+function M.resolve_owned(model_hash: any, owned_id: number): ResolvedStats?
+    return resolve(model_hash, owned_id, nil, true)
 end
 
 return M
