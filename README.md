@@ -23,17 +23,17 @@ Extends the native **WAiNK** scanner, vehicle stats panels (**Pay 'n' Spray**, *
 <!-- repo-only -->
 ## Screenshots
 
-| In-vehicle WAiNK scan & rating comparison | First-person scan from the driver's seat |
+| In-vehicle WAiNK scan & rating comparison | Gun shop — weapon comparison vs equipped |
 |---|---|
-| ![In-vehicle WAiNK scan](docs/images/scan-in-vehicle.jpg) | ![First-person WAiNK scan](docs/images/scan-first-person.jpg) |
+| ![In-vehicle WAiNK scan](docs/images/scan-in-vehicle.jpg) | ![Gun shop weapon comparison](docs/images/weapon-shop-compare.jpg) |
 
-| Gun shop — weapon comparison vs equipped | Pay 'n' Spray — Stored Vehicles stats panel |
+| Pay 'n' Spray — Stored Vehicles stats panel | Scooter Bros — garage stats & comparison |
 |---|---|
-| ![Gun shop weapon comparison](docs/images/weapon-shop-compare.jpg) | ![Pay 'n' Spray stored vehicles comparison](docs/images/pay-n-spray-stored.jpg) |
+| ![Pay 'n' Spray stored vehicles comparison](docs/images/pay-n-spray-stored.jpg) | ![Scooter Bros stats comparison](docs/images/scooter-bros-stats.jpg) |
 
-| Scooter Bros — garage stats & comparison | Y Hotel — vehicle delivery, specs & trunk bags |
+| First-person scan from the driver's seat | Y Hotel — vehicle delivery, specs & trunk bags |
 |---|---|
-| ![Scooter Bros stats comparison](docs/images/scooter-bros-stats.jpg) | ![Y Hotel vehicle delivery and trunk bags](docs/images/hotel-delivery-bags.jpg) |
+| ![First-person WAiNK scan](docs/images/scan-first-person.jpg) | ![Y Hotel vehicle delivery and trunk bags](docs/images/hotel-delivery-bags.jpg) |
 <!-- /repo-only -->
 
 ## Requirements

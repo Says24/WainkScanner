@@ -23,17 +23,17 @@
 <!-- repo-only -->
 ## Скриншоты
 
-| Сканирование WAiNK из авто со сравнением рейтинга | Сканирование от первого лица из-за руля |
+| Сканирование WAiNK из авто со сравнением рейтинга | Оружейный магазин — сравнение с вашим оружием |
 |---|---|
-| ![Сканирование WAiNK из авто](docs/images/scan-in-vehicle.jpg) | ![Сканирование WAiNK от первого лица](docs/images/scan-first-person.jpg) |
+| ![Сканирование WAiNK из авто](docs/images/scan-in-vehicle.jpg) | ![Сравнение оружия в магазине](docs/images/weapon-shop-compare.jpg) |
 
-| Оружейный магазин — сравнение с вашим оружием | Pay 'n' Spray — вкладка «На хранении» |
+| Pay 'n' Spray — вкладка «На хранении» | Scooter Bros — характеристики и сравнение |
 |---|---|
-| ![Сравнение оружия в магазине](docs/images/weapon-shop-compare.jpg) | ![Pay 'n' Spray На хранении](docs/images/pay-n-spray-stored.jpg) |
+| ![Pay 'n' Spray На хранении](docs/images/pay-n-spray-stored.jpg) | ![Scooter Bros характеристики](docs/images/scooter-bros-stats.jpg) |
 
-| Scooter Bros — характеристики и сравнение | Y Hotel — доставка авто, характеристики и сумки в багажнике |
+| Сканирование от первого лица из-за руля | Y Hotel — доставка авто, характеристики и сумки в багажнике |
 |---|---|
-| ![Scooter Bros характеристики](docs/images/scooter-bros-stats.jpg) | ![Y Hotel доставка авто и сумки в багажнике](docs/images/hotel-delivery-bags.jpg) |
+| ![Сканирование WAiNK от первого лица](docs/images/scan-first-person.jpg) | ![Y Hotel доставка авто и сумки в багажнике](docs/images/hotel-delivery-bags.jpg) |
 <!-- /repo-only -->
 
 ## Требования
