@@ -2,7 +2,7 @@
 ![WAiNK Scanner](docs/images/banner.jpg)
 <!-- /repo-only -->
 
-# WAiNK Scanner
+# WAiNK Scanner, Scooter Bros & Weapon Stats
 
 [English version](README.md) · [История изменений](CHANGELOG.md)
 
